@@ -54,7 +54,7 @@ function requireAdmin(req, res, next) {
     if (!adminData) {
         return res.status(403).json({
             success: false,
-            error: 'دسترسی غیرمجاز؛ این بخش فقط برای ادمین سامانه قابل استفاده است.'
+            error: 'دسترسی غیرمجاز؛ توکن ادمین معتبر نیست یا منقضی شده است. لطفاً یک بار خروج و دوباره با حساب ادمین وارد شوید.'
         });
     }
     req.adminUser = adminData;
