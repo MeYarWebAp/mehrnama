@@ -32,6 +32,12 @@
         .btn-like { background-color: #f3f4f6; color: #1f2937; border: 1px solid #e5e7eb; padding: 8px 16px; border-radius: 20px; cursor: pointer; font-weight: bold; font-size: 14px; display: inline-flex; align-items: center; gap: 6px; font-family: Tahoma, sans-serif; }
         .btn-like:hover { background-color: #fee2e2; color: #cc0000; border-color: #fca5a5; }
         .btn-like.liked { background-color: #fee2e2; color: #cc0000; border-color: #ef4444; }
+        .btn-report { background-color: #fff7ed; color: #c2410c; border: 1px solid #fed7aa; padding: 8px 14px; border-radius: 20px; cursor: pointer; font-weight: bold; font-size: 13px; display: inline-flex; align-items: center; gap: 5px; font-family: Tahoma, sans-serif; }
+        .btn-report:hover { background-color: #ffedd5; border-color: #fb923c; }
+        .status-pill { font-size: 11px; padding: 3px 9px; border-radius: 999px; font-weight: bold; display: inline-block; }
+        .status-pending { background: #fef3c7; color: #92400e; }
+        .status-reviewed { background: #dcfce7; color: #166534; }
+        .status-dismissed { background: #f3f4f6; color: #4b5563; }
         .btn-subscribed { background-color: #e5e7eb; color: #374151; border: none; padding: 8px 16px; border-radius: 20px; cursor: pointer; font-weight: bold; font-size: 14px; font-family: Tahoma, sans-serif; }
         .btn-subscribe { background-color: #cc0000; color: white; border: none; padding: 8px 16px; border-radius: 20px; cursor: pointer; font-weight: bold; font-size: 14px; font-family: Tahoma, sans-serif; }
 
@@ -596,6 +602,31 @@
         </div>
     </div>
 
+    <div class="modal" id="reportModal">
+        <div class="modal-content">
+            <h3 style="margin-top:0;" id="reportModalTitle">ثبت گزارش</h3>
+            <p style="font-size: 12px; color: #666; margin-top: -6px; margin-bottom: 14px;" id="reportModalTargetLabel"></p>
+            <div class="form-group">
+                <label>دلیل گزارش</label>
+                <select id="reportReason">
+                    <option value="محتوای مغایر با قوانین یا کرامت انسانی">محتوای مغایر با قوانین یا کرامت انسانی</option>
+                    <option value="اطلاعات نادرست یا گمراه‌کننده">اطلاعات نادرست یا گمراه‌کننده</option>
+                    <option value="نقض حریم خصوصی یا عدم رضایت">نقض حریم خصوصی یا عدم رضایت</option>
+                    <option value="اسپم، تبلیغات نامرتبط یا سوءاستفاده">اسپم، تبلیغات نامرتبط یا سوءاستفاده</option>
+                    <option value="سایر موارد">سایر موارد</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label>توضیحات تکمیلی (اختیاری)</label>
+                <textarea id="reportDesc" rows="3" placeholder="جزئیات بیشتر برای بررسی ادمین را بنویسید..."></textarea>
+            </div>
+            <div style="display: flex; justify-content: space-between; margin-top: 15px;">
+                <button class="close-btn" onclick="closeReportModal()">انصراف</button>
+                <button class="btn-primary" id="submitReportBtn" onclick="submitReport()">ارسال گزارش</button>
+            </div>
+        </div>
+    </div>
+
     <script>
         const ADMIN_EMAIL = 'contact.hamed.khalili@gmail.com';
         let currentRegType = 'real';
@@ -681,6 +712,81 @@
                 `;
             }
             return `<img src="${safeSrc || 'https://picsum.photos/600/400'}" alt="${altText || 'ویدیو'}">`;
+        }
+
+        let pendingReportContext = null;
+
+        function openReportModal(targetType, targetId, targetLabel) {
+            pendingReportContext = {
+                target_type: targetType,
+                target_id: Number(targetId)
+            };
+            const titleEl = document.getElementById('reportModalTitle');
+            const subEl = document.getElementById('reportModalTargetLabel');
+            const descEl = document.getElementById('reportDesc');
+            if (titleEl) {
+                titleEl.innerText = targetType === 'video' ? '🚩 گزارش ویدیو' : '🚩 گزارش کاربر / حساب';
+            }
+            if (subEl) {
+                subEl.innerText = targetLabel ? `مورد گزارش: ${targetLabel}` : '';
+            }
+            if (descEl) descEl.value = '';
+            document.getElementById('reportModal').style.display = 'flex';
+        }
+
+        function closeReportModal() {
+            pendingReportContext = null;
+            document.getElementById('reportModal').style.display = 'none';
+        }
+
+        async function submitReport() {
+            if (!pendingReportContext) return;
+            const reasonEl = document.getElementById('reportReason');
+            const descEl = document.getElementById('reportDesc');
+            const btn = document.getElementById('submitReportBtn');
+            const user = getLoggedInUser();
+
+            const reason = reasonEl ? reasonEl.value.trim() : '';
+            const description = descEl ? descEl.value.trim() : '';
+
+            if (!reason) {
+                alert('لطفاً دلیل گزارش را انتخاب کنید.');
+                return;
+            }
+
+            if (btn) btn.disabled = true;
+            try {
+                const res = await fetch('/api/reports', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        target_type: pendingReportContext.target_type,
+                        target_id: pendingReportContext.target_id,
+                        reason,
+                        description,
+                        reporter_id: user ? user.id : null,
+                        reporter_name: user ? user.name : 'کاربر مهمان'
+                    })
+                });
+                const data = await res.json();
+                if (btn) btn.disabled = false;
+                if (data.success) {
+                    alert(data.message || 'گزارش شما با موفقیت ثبت شد.');
+                    closeReportModal();
+                } else {
+                    alert(data.error || 'خطا در ثبت گزارش.');
+                }
+            } catch (err) {
+                if (btn) btn.disabled = false;
+                console.error(err);
+                alert('خطا در ارتباط با سرور.');
+            }
+        }
+
+        function getReportStatusBadge(status) {
+            if (status === 'reviewed') return `<span class="status-pill status-reviewed">بررسی‌شده</span>`;
+            if (status === 'dismissed') return `<span class="status-pill status-dismissed">ردشده / بسته</span>`;
+            return `<span class="status-pill status-pending">در انتظار بررسی</span>`;
         }
 
         function getUploaderBadge(uploaderType) {
@@ -1551,7 +1657,7 @@
         function renderAdminDashboardUI() {
             if (!adminCache) return;
             const container = getMainContentContainer();
-            const { stats, users, projects, comments } = adminCache;
+            const { stats, users, projects, comments, reports = [] } = adminCache;
 
             container.innerHTML = `
                 <div class="channel-header">
@@ -1589,6 +1695,7 @@
                     <button class="admin-tab-btn ${currentAdminTab === 'projects' ? 'active' : ''}" onclick="switchAdminTab('projects')">🎬 مدیریت ویدیوها (${projects.length})</button>
                     <button class="admin-tab-btn ${currentAdminTab === 'users' ? 'active' : ''}" onclick="switchAdminTab('users')">👥 مدیریت کاربران (${users.length})</button>
                     <button class="admin-tab-btn ${currentAdminTab === 'comments' ? 'active' : ''}" onclick="switchAdminTab('comments')">💬 مدیریت نظرات (${comments.length})</button>
+                    <button class="admin-tab-btn ${currentAdminTab === 'reports' ? 'active' : ''}" onclick="switchAdminTab('reports')">🚩 گزارش‌ها (${reports.length})</button>
                 </div>
 
                 <div class="admin-panel" id="adminPanelContent"></div>
@@ -1696,7 +1803,7 @@
                                                 <button class="btn-mini btn-mini-view" onclick="window.location.href='/?charity_id=${u.id}'">کانال</button>
                                                 ${isSelfAdmin
                                                     ? `<span style="font-size:11px; color:#059669; font-weight:bold;">ادمین اصلی</span>`
-                                                    : `<button class="btn-mini btn-mini-del" onclick="adminDeleteUser(${u.id}, '${(u.name || '').replace(/'/g, "\'")}')">حذف کاربر</button>`
+                                                    : `<button class="btn-mini btn-mini-del" onclick="adminDeleteUser(${u.id}, '${(u.name || '').replace(/'/g, "'")}')">حذف کاربر</button>`
                                                 }
                                             </div>
                                         </td>
@@ -1749,6 +1856,117 @@
                         </tbody>
                     </table>
                 `;
+            } else if (currentAdminTab === 'reports') {
+                const reportList = adminCache.reports || [];
+                const filtered = reportList.filter(r =>
+                    !q ||
+                    (r.reason && r.reason.toLowerCase().includes(q)) ||
+                    (r.description && r.description.toLowerCase().includes(q)) ||
+                    (r.reporter_name && r.reporter_name.toLowerCase().includes(q)) ||
+                    (r.video_title && r.video_title.toLowerCase().includes(q)) ||
+                    (r.user_name && r.user_name.toLowerCase().includes(q))
+                );
+
+                panel.innerHTML = `
+                    <div class="admin-toolbar">
+                        <strong>گزارش‌های ثبت‌شده توسط کاربران (ویدیو و حساب کاربری)</strong>
+                        <input type="text" class="admin-search-input" placeholder="جستجو در دلیل، توضیحات یا گزارش‌دهنده..." value="${filterText}" oninput="renderAdminTabContent(this.value)">
+                    </div>
+                    <table class="admin-table">
+                        <thead>
+                            <tr>
+                                <th>شناسه</th>
+                                <th>نوع</th>
+                                <th>مورد گزارش‌شده</th>
+                                <th>دلیل و توضیحات</th>
+                                <th>گزارش‌دهنده</th>
+                                <th>وضعیت</th>
+                                <th>تاریخ</th>
+                                <th>عملیات</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${filtered.length === 0
+                                ? `<tr><td colspan="8" style="text-align:center; color:#6b7280; padding:24px;">گزارشی ثبت نشده است.</td></tr>`
+                                : filtered.map(r => {
+                                    const isVideo = r.target_type === 'video';
+                                    const targetText = isVideo
+                                        ? `🎬 ${r.video_title || `ویدیو #${r.target_id}`}`
+                                        : `👤 ${r.user_name || `کاربر #${r.target_id}`}`;
+                                    const viewUrl = isVideo ? `/?v=${r.target_id}` : `/?charity_id=${r.target_id}`;
+                                    return `
+                                        <tr>
+                                            <td>#${r.id}</td>
+                                            <td>${isVideo ? 'ویدیو' : 'کاربر'}</td>
+                                            <td><strong>${targetText}</strong></td>
+                                            <td>
+                                                <div><strong>${r.reason || '-'}</strong></div>
+                                                ${r.description ? `<div style="font-size:12px; color:#555; margin-top:3px;">${r.description}</div>` : ''}
+                                            </td>
+                                            <td>${r.reporter_name || 'کاربر مهمان'}</td>
+                                            <td>${getReportStatusBadge(r.status)}</td>
+                                            <td>${formatJalaliDate(r.created_at) || '-'}</td>
+                                            <td>
+                                                <div class="admin-action-group">
+                                                    <button class="btn-mini btn-mini-view" onclick="window.location.href='${viewUrl}'">مشاهده</button>
+                                                    <button class="btn-mini btn-mini-edit" onclick="adminUpdateReportStatus(${r.id}, 'reviewed')">بررسی شد</button>
+                                                    <button class="btn-mini btn-mini-del" onclick="adminDeleteReport(${r.id})">حذف گزارش</button>
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    `;
+                                }).join('')
+                            }
+                        </tbody>
+                    </table>
+                `;
+            }
+        }
+
+        async function adminUpdateReportStatus(reportId, status) {
+            const user = getLoggedInUser();
+            if (!user || !user.admin_token) return;
+            try {
+                const res = await fetch(`/api/admin/reports/${reportId}`, {
+                    method: 'PATCH',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${user.admin_token}`
+                    },
+                    body: JSON.stringify({ status })
+                });
+                const data = await res.json();
+                if (data.success) {
+                    loadAdminDashboard();
+                } else {
+                    alert(data.error || 'خطا در به‌روزرسانی وضعیت گزارش.');
+                }
+            } catch (err) {
+                console.error(err);
+                alert('خطا در ارتباط با سرور.');
+            }
+        }
+
+        async function adminDeleteReport(reportId) {
+            const user = getLoggedInUser();
+            if (!user || !user.admin_token) return;
+            if (!confirm('آیا از حذف این گزارش مطمئن هستید؟')) return;
+            try {
+                const res = await fetch(`/api/admin/reports/${reportId}`, {
+                    method: 'DELETE',
+                    headers: {
+                        'Authorization': `Bearer ${user.admin_token}`
+                    }
+                });
+                const data = await res.json();
+                if (data.success) {
+                    loadAdminDashboard();
+                } else {
+                    alert(data.error || 'خطا در حذف گزارش.');
+                }
+            } catch (err) {
+                console.error(err);
+                alert('خطا در ارتباط با سرور.');
             }
         }
 
@@ -1952,9 +2170,12 @@
                         <h2>${charityName} ${getUploaderBadge(uploaderType)}</h2>
                         <p>نمایش ویدیوها و مستندات ثبت‌شده توسط این حساب کاربری</p>
                     </div>
-                    <button class="${isSubscribed ? 'btn-subscribed' : 'btn-subscribe'}" id="channelSubBtn" onclick="toggleSubscribe('${charityId}', '${charityName}')">
-                        ${isSubscribed ? 'مشترک شده ✓' : 'عضویت (Subscribe)'}
-                    </button>
+                    <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+                        <button type="button" class="btn-report" onclick="openReportModal('user', '${charityId}', '${String(charityName).replace(/'/g, "'")}')">🚩 گزارش کاربر</button>
+                        <button class="${isSubscribed ? 'btn-subscribed' : 'btn-subscribe'}" id="channelSubBtn" onclick="toggleSubscribe('${charityId}', '${charityName}')">
+                            ${isSubscribed ? 'مشترک شده ✓' : 'عضویت (Subscribe)'}
+                        </button>
+                    </div>
                 </div>
                 <div class="section-title">ویدیوهای ثبت‌شده</div>
                 <div class="video-grid" id="channel-videos"></div>
@@ -2161,6 +2382,7 @@
                                 <button class="btn-like ${userLiked ? 'liked' : ''}" id="likeBtn" onclick="submitLike(${project.id})">
                                     <span id="likeCountDisplay">❤️ ${project.likes || 0}</span>
                                 </button>
+                                <button type="button" class="btn-report" onclick="openReportModal('video', ${project.id}, '${String(project.title || '').replace(/'/g, "'")}')">🚩 گزارش ویدیو</button>
                                 ${isOwner ? `<button class="btn-outline" onclick="loadEditPage(${project.id})">✏️ ویرایش یا حذف ویدیو</button>` : ''}
                                 <button class="${isSubscribed ? 'btn-subscribed' : 'btn-subscribe'}" id="subscribeBtn" onclick="toggleSubscribe('${project.charity_id}', '${project.charity_name}')">
                                     ${isSubscribed ? 'مشترک شده ✓' : 'عضویت (Subscribe)'}
