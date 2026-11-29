@@ -320,6 +320,20 @@ async function initDBForPool(pool, isGerman = false) {
                 UNIQUE(user_id, charity_id)
             );
         `);
+
+        await pool.query(`
+            CREATE TABLE IF NOT EXISTS reports (
+                id SERIAL PRIMARY KEY,
+                target_type VARCHAR(20) NOT NULL,
+                target_id INT NOT NULL,
+                reason VARCHAR(150) NOT NULL,
+                description TEXT,
+                reporter_id INT,
+                reporter_name VARCHAR(255),
+                status VARCHAR(30) DEFAULT 'pending',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+        `);
     } catch (err) {
         console.error('Error initializing DB:', err);
     }
@@ -717,7 +731,7 @@ app.get('/api/admin/overview', requireAdmin, async (req, res, next) => {
     try {
         const pool = getPool(req);
 
-        const [usersRes, projectsRes, commentsRes, subsRes] = await Promise.all([
+        const [usersRes, projectsRes, commentsRes, subsRes, reportsRes] = await Promise.all([
             pool.query(`
                 SELECT id, name, first_name, last_name, national_id, phone,
                        manager_first_name, manager_last_name, manager_national_id, manager_phone,
@@ -738,12 +752,24 @@ app.get('/api/admin/overview', requireAdmin, async (req, res, next) => {
                 ORDER BY c.id DESC
                 LIMIT 200
             `),
-            pool.query(`SELECT COUNT(*)::int AS count FROM subscriptions`)
+            pool.query(`SELECT COUNT(*)::int AS count FROM subscriptions`),
+            pool.query(`
+                SELECT r.id, r.target_type, r.target_id, r.reason, r.description,
+                       r.reporter_id, r.reporter_name, r.status, r.created_at,
+                       p.title AS video_title,
+                       u.name AS user_name
+                FROM reports r
+                LEFT JOIN projects p ON r.target_type = 'video' AND r.target_id = p.id
+                LEFT JOIN users u ON r.target_type = 'user' AND r.target_id = u.id
+                ORDER BY r.id DESC
+                LIMIT 200
+            `)
         ]);
 
         const users = usersRes.rows;
         const projects = projectsRes.rows;
         const comments = commentsRes.rows;
+        const reports = reportsRes.rows;
 
         const stats = {
             total_users: users.length,
@@ -753,7 +779,9 @@ app.get('/api/admin/overview', requireAdmin, async (req, res, next) => {
             total_views: projects.reduce((sum, p) => sum + (Number(p.views) || 0), 0),
             total_likes: projects.reduce((sum, p) => sum + (Number(p.likes) || 0), 0),
             total_comments: comments.length,
-            total_subscriptions: subsRes.rows[0]?.count || 0
+            total_subscriptions: subsRes.rows[0]?.count || 0,
+            total_reports: reports.length,
+            pending_reports: reports.filter(r => r.status === 'pending').length
         };
 
         res.json({
@@ -761,7 +789,8 @@ app.get('/api/admin/overview', requireAdmin, async (req, res, next) => {
             stats,
             users,
             projects,
-            comments
+            comments,
+            reports
         });
     } catch (err) {
         next(err);
@@ -805,6 +834,114 @@ app.delete('/api/admin/comments/:id', requireAdmin, async (req, res, next) => {
         }
         await pool.query('DELETE FROM comments WHERE id = $1', [commentId]);
         res.json({ success: true, message: 'نظر با موفقیت حذف شد.' });
+    } catch (err) {
+        next(err);
+    }
+});
+
+// ==================== REPORTS API ROUTES ====================
+
+app.post('/api/reports', [
+    body('target_type').isIn(['video', 'user']).withMessage('نوع گزارش باید ویدیو یا کاربر باشد.'),
+    body('target_id').isInt({ min: 1 }).withMessage('شناسه مورد گزارش معتبر نیست.'),
+    body('reason').trim().notEmpty().withMessage('انتخاب دلیل گزارش الزامی است.')
+], async (req, res, next) => {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+        return res.status(400).json({ success: false, error: errors.array()[0].msg });
+    }
+
+    try {
+        const pool = getPool(req);
+        const targetType = req.body.target_type;
+        const targetId = Number(req.body.target_id);
+        const reason = String(req.body.reason || '').trim().slice(0, 150);
+        const description = String(req.body.description || '').trim().slice(0, 1000);
+        const reporterId = req.body.reporter_id ? Number(req.body.reporter_id) : null;
+        const reporterName = String(req.body.reporter_name || 'کاربر مهمان').trim().slice(0, 255);
+
+        if (reporterId) {
+            const dupCheck = await pool.query(
+                `SELECT id FROM reports
+                 WHERE target_type = $1 AND target_id = $2 AND reporter_id = $3 AND status = 'pending'
+                 LIMIT 1`,
+                [targetType, targetId, reporterId]
+            );
+            if (dupCheck.rows.length > 0) {
+                return res.status(400).json({
+                    success: false,
+                    error: 'شما قبلاً یک گزارش در حال بررسی برای این مورد ثبت کرده‌اید.'
+                });
+            }
+        }
+
+        const insertRes = await pool.query(
+            `INSERT INTO reports (target_type, target_id, reason, description, reporter_id, reporter_name, status)
+             VALUES ($1, $2, $3, $4, $5, $6, 'pending')
+             RETURNING *`,
+            [targetType, targetId, reason, description || null, reporterId, reporterName]
+        );
+
+        res.json({
+            success: true,
+            message: 'گزارش شما با موفقیت ثبت شد و در داشبورد مدیریت بررسی خواهد شد.',
+            report: insertRes.rows[0]
+        });
+    } catch (err) {
+        next(err);
+    }
+});
+
+app.get('/api/admin/reports', requireAdmin, async (req, res, next) => {
+    try {
+        const pool = getPool(req);
+        const result = await pool.query(`
+            SELECT r.id, r.target_type, r.target_id, r.reason, r.description,
+                   r.reporter_id, r.reporter_name, r.status, r.created_at,
+                   p.title AS video_title,
+                   u.name AS user_name
+            FROM reports r
+            LEFT JOIN projects p ON r.target_type = 'video' AND r.target_id = p.id
+            LEFT JOIN users u ON r.target_type = 'user' AND r.target_id = u.id
+            ORDER BY r.id DESC
+            LIMIT 200
+        `);
+        res.json({ success: true, reports: result.rows });
+    } catch (err) {
+        next(err);
+    }
+});
+
+app.patch('/api/admin/reports/:id', requireAdmin, async (req, res, next) => {
+    try {
+        const pool = getPool(req);
+        const reportId = Number(req.params.id);
+        const status = String(req.body.status || '').trim();
+        if (!reportId || !['pending', 'reviewed', 'dismissed'].includes(status)) {
+            return res.status(400).json({ success: false, error: 'وضعیت یا شناسه گزارش معتبر نیست.' });
+        }
+        const upd = await pool.query(
+            'UPDATE reports SET status = $1 WHERE id = $2 RETURNING *',
+            [status, reportId]
+        );
+        if (upd.rows.length === 0) {
+            return res.status(404).json({ success: false, error: 'گزارش یافت نشد.' });
+        }
+        res.json({ success: true, report: upd.rows[0] });
+    } catch (err) {
+        next(err);
+    }
+});
+
+app.delete('/api/admin/reports/:id', requireAdmin, async (req, res, next) => {
+    try {
+        const pool = getPool(req);
+        const reportId = Number(req.params.id);
+        if (!reportId) {
+            return res.status(400).json({ success: false, error: 'شناسه گزارش معتبر نیست.' });
+        }
+        await pool.query('DELETE FROM reports WHERE id = $1', [reportId]);
+        res.json({ success: true, message: 'گزارش حذف شد.' });
     } catch (err) {
         next(err);
     }
@@ -1088,3 +1225,2466 @@ app.use((err, req, res, next) => {
 app.listen(port, () => {
     console.log(`Server running on port ${port}`);
 });
+```[cite: 7, 8]
+
+---
+
+### ۲. فایل `index.html` (به‌روزرسانی‌شده)
+
+```html
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>مهرنما - تابش تصویرِ مهر</title>
+    <style>
+        body { font-family: Tahoma, sans-serif; background-color: #f9f9f9; margin: 0; padding: 0; direction: rtl; }
+        header { background-color: #ffffff; padding: 12px 30px; box-shadow: 0 2px 4px rgba(0,0,0,0.05); display: flex; justify-content: space-between; align-items: center; width: 100%; box-sizing: border-box; position: sticky; top: 0; z-index: 1000; }
+        
+        .logo-box { display: flex; align-items: center; gap: 12px; cursor: pointer; text-decoration: none; flex-shrink: 0; }
+        .logo-icon-wrapper { background: linear-gradient(135deg, #cc0000, #ff4d4d); color: white; width: 42px; height: 42px; border-radius: 10px; display: flex; justify-content: center; align-items: center; box-shadow: 0 4px 10px rgba(204, 0, 0, 0.2); flex-shrink: 0; }
+        .logo-text-group { display: flex; flex-direction: column; }
+        .logo-title { font-size: 21px; font-weight: 700; color: #111; letter-spacing: -0.3px; line-height: 1.2; font-family: Tahoma, sans-serif; }
+        .logo-subtitle { font-size: 11px; font-weight: 600; color: #666; letter-spacing: 0.2px; margin-top: 2px; white-space: nowrap; }
+        
+        .search-container { display: flex; align-items: center; flex: 1; max-width: 600px; margin: 0 20px; }
+        .search-input { width: 100%; padding: 10px 15px; border: 1px solid #ccc; border-radius: 20px 0 0 20px; font-size: 14px; outline: none; font-family: Tahoma, sans-serif; }
+        .search-btn { background-color: #f8f8f8; border: 1px solid #ccc; border-right: none; padding: 10px 20px; border-radius: 0 20px 20px 0; cursor: pointer; font-size: 14px; }
+        .search-btn:hover { background-color: #f0f0f0; }
+
+        .header-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+        .btn-primary { background-color: #cc0000; color: white; border: none; padding: 8px 16px; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 14px; font-family: Tahoma, sans-serif; }
+        .btn-primary:disabled { background-color: #9ca3af; cursor: not-allowed; }
+        .btn-outline { background-color: transparent; color: #cc0000; border: 1px solid #cc0000; padding: 8px 16px; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 14px; font-family: Tahoma, sans-serif; }
+        .btn-outline:disabled { opacity: 0.5; cursor: not-allowed; }
+        .btn-admin { background-color: #111827; color: #ffffff; border: none; padding: 6px 12px; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 12px; font-family: Tahoma, sans-serif; }
+        .btn-admin:hover { background-color: #374151; }
+        .btn-danger { background-color: #991b1b; color: white; border: none; padding: 10px 16px; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 14px; font-family: Tahoma, sans-serif; }
+        .btn-danger:hover { background-color: #7f1d1d; }
+        .btn-danger:disabled { background-color: #9ca3af; cursor: not-allowed; }
+        .btn-like { background-color: #f3f4f6; color: #1f2937; border: 1px solid #e5e7eb; padding: 8px 16px; border-radius: 20px; cursor: pointer; font-weight: bold; font-size: 14px; display: inline-flex; align-items: center; gap: 6px; font-family: Tahoma, sans-serif; }
+        .btn-like:hover { background-color: #fee2e2; color: #cc0000; border-color: #fca5a5; }
+        .btn-like.liked { background-color: #fee2e2; color: #cc0000; border-color: #ef4444; }
+        .btn-report { background-color: #fff7ed; color: #c2410c; border: 1px solid #fed7aa; padding: 8px 14px; border-radius: 20px; cursor: pointer; font-weight: bold; font-size: 13px; display: inline-flex; align-items: center; gap: 5px; font-family: Tahoma, sans-serif; }
+        .btn-report:hover { background-color: #ffedd5; border-color: #fb923c; }
+        .status-pill { font-size: 11px; padding: 3px 9px; border-radius: 999px; font-weight: bold; display: inline-block; }
+        .status-pending { background: #fef3c7; color: #92400e; }
+        .status-reviewed { background: #dcfce7; color: #166534; }
+        .status-dismissed { background: #f3f4f6; color: #4b5563; }
+        .btn-subscribed { background-color: #e5e7eb; color: #374151; border: none; padding: 8px 16px; border-radius: 20px; cursor: pointer; font-weight: bold; font-size: 14px; font-family: Tahoma, sans-serif; }
+        .btn-subscribe { background-color: #cc0000; color: white; border: none; padding: 8px 16px; border-radius: 20px; cursor: pointer; font-weight: bold; font-size: 14px; font-family: Tahoma, sans-serif; }
+
+        .mobile-fab-upload {
+            display: none;
+            position: fixed;
+            bottom: 24px;
+            left: 20px;
+            background: #cc0000;
+            color: #ffffff;
+            border: none;
+            border-radius: 999px;
+            padding: 12px 18px;
+            font-size: 13px;
+            font-weight: bold;
+            font-family: Tahoma, sans-serif;
+            box-shadow: 0 8px 20px rgba(204, 0, 0, 0.35);
+            z-index: 9500;
+            cursor: pointer;
+            align-items: center;
+            gap: 6px;
+        }
+        
+        .tags-bar { display: flex; gap: 10px; overflow-x: auto; padding: 10px 30px; background: #fff; border-bottom: 1px solid #eee; white-space: nowrap; scrollbar-width: none; margin-right: 240px; }
+        .tags-bar::-webkit-scrollbar { display: none; }
+        .tag-chip { background-color: #f0f0f0; padding: 6px 14px; border-radius: 8px; font-size: 13px; font-weight: bold; color: #333; cursor: pointer; border: none; transition: background 0.2s; font-family: Tahoma, sans-serif; }
+        .tag-chip:hover, .tag-chip.active { background-color: #0f0f0f; color: white; }
+
+        .mobile-bars-container { display: none; background: #fff; border-bottom: 1px solid #eee; flex-direction: column; }
+        .mobile-bar-row { display: flex; gap: 8px; overflow-x: auto; padding: 8px 15px; white-space: nowrap; scrollbar-width: none; align-items: center; }
+        .mobile-bar-row::-webkit-scrollbar { display: none; }
+        .mobile-item-chip { display: inline-flex; align-items: center; gap: 6px; background: #f3f4f6; padding: 6px 12px; border-radius: 20px; font-size: 12px; font-weight: bold; color: #1f2937; cursor: pointer; flex-shrink: 0; border: none; font-family: Tahoma, sans-serif; }
+        .mobile-item-chip.active { background: #cc0000; color: white; border: 1.5px solid #cc0000; }
+        .mobile-item-chip.province-chip.active { background: #eff6ff; color: #1d4ed8; border: 1.5px solid #2563eb; }
+        .mobile-bar-label { font-size: 11px; font-weight: bold; color: #666; padding-right: 5px; flex-shrink: 0; }
+
+        .app-layout { display: flex; min-height: calc(100vh - 65px); }
+        .sidebar { width: 240px; background: #ffffff; border-left: 1px solid #eee; padding: 15px; position: fixed; top: 65px; bottom: 0; right: 0; overflow-y: auto; box-sizing: border-box; z-index: 900; }
+        .sidebar-section-title { font-size: 14px; font-weight: bold; color: #606060; margin: 15px 10px 8px 10px; }
+        .sidebar-item { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 8px; cursor: pointer; font-size: 14px; color: #111; font-weight: 500; text-decoration: none; border: 1.5px solid transparent; transition: all 0.15s ease; }
+        .sidebar-item:hover { background-color: #f2f2f2; }
+        .sidebar-item.active { background-color: #eff6ff; color: #1d4ed8; border-color: #2563eb; font-weight: bold; }
+        .sidebar-item.admin-link { background-color: #fef2f2; color: #991b1b; font-weight: bold; border: 1px solid #fecaca; margin-top: 6px; }
+        .sidebar-item.admin-link:hover { background-color: #fee2e2; }
+
+        .main-container { flex: 1; margin-right: 240px; padding: 30px; box-sizing: border-box; display: flex; flex-direction: column; }
+        .content-grow { flex: 1; }
+
+        .site-footer { margin-top: 40px; padding-top: 18px; border-top: 1px solid #e5e7eb; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; font-size: 12px; color: #666; }
+        .footer-links { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+        .footer-link-btn { background: none; border: none; color: #065fd4; cursor: pointer; font-family: Tahoma, sans-serif; font-size: 12px; font-weight: bold; padding: 0; }
+        .footer-link-btn:hover { text-decoration: underline; }
+
+        .cookie-banner { display: none; position: fixed; bottom: 16px; left: 16px; right: 16px; max-width: 960px; margin: 0 auto; background: #ffffff; border: 1px solid #e5e7eb; border-right: 5px solid #cc0000; border-radius: 12px; padding: 16px 20px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.14); z-index: 9998; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
+        .cookie-banner.show { display: flex; }
+        .cookie-text { flex: 1; min-width: 260px; font-size: 13px; line-height: 1.7; color: #222; }
+        .cookie-actions { display: flex; gap: 10px; align-items: center; flex-shrink: 0; }
+
+        .privacy-body { font-size: 13px; line-height: 1.85; color: #333; }
+        .privacy-body h4 { margin: 14px 0 6px 0; color: #111; font-size: 14px; }
+        .privacy-body ul, .privacy-body ol { margin: 6px 0 12px 0; padding-right: 18px; }
+        .privacy-body li { margin-bottom: 5px; }
+        .guide-quote { margin-top: 14px; padding: 12px 14px; background: #fef2f2; border-right: 4px solid #cc0000; border-radius: 8px; font-size: 13px; line-height: 1.8; color: #1f2937; }
+
+        .channel-header { background: white; padding: 20px; border-radius: 12px; margin-bottom: 30px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 15px; }
+        .channel-header h2 { margin: 0 0 5px 0; color: #111; }
+        .channel-header p { margin: 0; color: #606060; font-size: 14px; }
+        
+        .section-title { font-size: 20px; font-weight: bold; margin-bottom: 20px; color: #111; }
+        .video-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; margin-bottom: 40px; }
+        .video-card { background: white; border-radius: 12px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.1); cursor: pointer; transition: transform 0.2s; }
+        .video-card:hover { transform: translateY(-4px); }
+        .media-box { width: 100%; height: 180px; background: linear-gradient(135deg, #1f2937, #374151); display: flex; align-items: center; justify-content: center; overflow: hidden; position: relative; }
+        .media-box img, .media-box video { width: 100%; height: 100%; object-fit: cover; display: block; }
+        .video-play-badge { position: absolute; bottom: 10px; left: 10px; background: rgba(0, 0, 0, 0.72); color: #fff; font-size: 11px; font-weight: bold; padding: 4px 10px; border-radius: 999px; pointer-events: none; }
+        .video-info { padding: 15px; }
+        .video-title { font-size: 16px; font-weight: bold; color: #0f0f0f; margin-bottom: 6px; }
+        .channel-row-inline { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+        .channel-link { font-size: 14px; color: #065fd4; cursor: pointer; display: inline-block; }
+        .channel-link:hover { text-decoration: underline; }
+        .uploader-badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: bold; }
+        .uploader-badge.real { background: #e0f2fe; color: #0369a1; }
+        .uploader-badge.legal { background: #fef2f2; color: #b91c1c; }
+        .video-meta { font-size: 12px; color: #606060; margin-bottom: 6px; display: flex; gap: 10px; flex-wrap: wrap; }
+        .video-desc { font-size: 13px; color: #888; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+        
+        .district-map-box { display: flex; justify-content: center; gap: 15px; flex-wrap: wrap; margin-top: 20px; }
+        .district-region-btn { display: inline-flex; align-items: center; gap: 6px; background: #eef2f5; border: 2px solid #cbd5e1; padding: 12px 20px; border-radius: 10px; cursor: pointer; font-weight: bold; font-size: 14px; color: #1e293b; transition: all 0.2s; font-family: Tahoma, sans-serif; }
+        .district-region-btn:hover { background: #cc0000; color: white; border-color: #cc0000; }
+        
+        .watch-layout { display: grid; grid-template-columns: 1fr 380px; gap: 24px; align-items: start; }
+        .watch-main { background: white; padding: 20px; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        .watch-media { width: 100%; max-height: 480px; background: #000; border-radius: 8px; overflow: hidden; display: flex; justify-content: center; align-items: center; position: relative; }
+        .watch-media video, .watch-media img { width: 100%; max-height: 480px; object-fit: contain; }
+        .ios-sound-tip { font-size: 12px; color: #555; background: #fefce8; border: 1px solid #fde047; padding: 8px 12px; border-radius: 8px; margin-top: 10px; }
+        .watch-title { font-size: 20px; font-weight: bold; margin: 15px 0 10px 0; color: #111; }
+        .watch-sub-info { font-size: 13px; color: #606060; margin-bottom: 15px; display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+        .watch-desc { font-size: 14px; color: #333; line-height: 1.6; margin-bottom: 20px; padding-bottom: 15px; border-bottom: 1px solid #eee; white-space: pre-line; }
+        .watch-channel-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; flex-wrap: wrap; gap: 10px; }
+
+        .comments-section { margin-top: 20px; }
+        .comments-title { font-size: 16px; font-weight: bold; margin-bottom: 15px; color: #111; }
+        .comment-box-row { display: flex; gap: 10px; margin-bottom: 20px; }
+        .comment-input { flex: 1; padding: 10px; border: 1px solid #ccc; border-radius: 6px; font-family: Tahoma, sans-serif; font-size: 14px; }
+        .comment-item { background: #f9f9f9; padding: 12px; border-radius: 8px; margin-bottom: 10px; border: 1px solid #eee; }
+        .comment-user { font-size: 13px; font-weight: bold; color: #111; margin-bottom: 4px; }
+        .comment-text { font-size: 13px; color: #333; }
+        
+        .related-sidebar { background: white; padding: 15px; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        .related-sidebar h3 { font-size: 16px; margin-top: 0; margin-bottom: 15px; color: #111; border-bottom: 2px solid #eee; padding-bottom: 8px; }
+        .related-card { display: flex; gap: 10px; margin-bottom: 12px; cursor: pointer; background: #fafafa; border-radius: 8px; overflow: hidden; padding: 6px; }
+        .related-card:hover { background: #f0f0f0; }
+        .related-thumb { width: 120px; height: 75px; background: #1f2937; border-radius: 6px; overflow: hidden; flex-shrink: 0; position: relative; }
+        .related-thumb img, .related-thumb video { width: 100%; height: 100%; object-fit: cover; }
+        .related-info { display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; }
+        .related-title { font-size: 13px; font-weight: bold; color: #111; margin: 0; }
+        .related-channel { font-size: 11px; color: #666; margin-top: 4px; }
+
+        .upload-container { background: white; padding: 30px; border-radius: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); max-width: 700px; margin: 0 auto; }
+        .helper-hint { font-size: 12px; color: #666; background: #f9fafb; padding: 10px 12px; border-radius: 8px; border: 1px solid #e5e7eb; margin-bottom: 14px; line-height: 1.7; }
+        .edit-actions-row { display: flex; gap: 12px; margin-top: 16px; flex-wrap: wrap; }
+        .edit-actions-row .btn-primary { flex: 1; min-width: 180px; padding: 10px 16px; }
+
+        .admin-stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 24px; }
+        .admin-stat-card { background: #ffffff; border-radius: 12px; padding: 18px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); border-right: 4px solid #cc0000; }
+        .admin-stat-label { font-size: 12px; color: #6b7280; margin-bottom: 8px; font-weight: bold; }
+        .admin-stat-value { font-size: 24px; font-weight: bold; color: #111827; }
+        .admin-stat-sub { font-size: 11px; color: #6b7280; margin-top: 6px; }
+        .admin-tabs { display: flex; gap: 10px; margin-bottom: 20px; flex-wrap: wrap; }
+        .admin-tab-btn { background: #ffffff; border: 1px solid #d1d5db; padding: 10px 18px; border-radius: 8px; cursor: pointer; font-weight: bold; font-size: 13px; color: #374151; font-family: Tahoma, sans-serif; }
+        .admin-tab-btn.active { background: #cc0000; color: #ffffff; border-color: #cc0000; }
+        .admin-panel { background: #ffffff; border-radius: 12px; padding: 20px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); overflow-x: auto; }
+        .admin-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
+        .admin-search-input { padding: 8px 12px; border: 1px solid #d1d5db; border-radius: 8px; font-family: Tahoma, sans-serif; font-size: 13px; min-width: 240px; }
+        .admin-table { width: 100%; border-collapse: collapse; font-size: 13px; text-align: right; }
+        .admin-table th { background: #f3f4f6; color: #374151; padding: 10px 12px; border-bottom: 2px solid #e5e7eb; white-space: nowrap; }
+        .admin-table td { padding: 10px 12px; border-bottom: 1px solid #f3f4f6; vertical-align: middle; }
+        .admin-table tr:hover { background: #fafafa; }
+        .admin-action-group { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+        .btn-mini { padding: 5px 10px; border-radius: 6px; border: none; cursor: pointer; font-size: 12px; font-weight: bold; font-family: Tahoma, sans-serif; }
+        .btn-mini-view { background: #e0f2fe; color: #0369a1; }
+        .btn-mini-edit { background: #fef3c7; color: #92400e; }
+        .btn-mini-del { background: #fee2e2; color: #991b1b; }
+
+        .upload-overlay {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: rgba(17, 24, 39, 0.72);
+            backdrop-filter: blur(2px);
+            z-index: 10000;
+            justify-content: center;
+            align-items: center;
+            padding: 20px;
+        }
+        .upload-overlay.show { display: flex; }
+        .upload-overlay-card {
+            background: #ffffff;
+            border-radius: 16px;
+            padding: 28px 32px;
+            max-width: 380px;
+            width: 100%;
+            text-align: center;
+            box-shadow: 0 16px 40px rgba(0, 0, 0, 0.25);
+        }
+        .spinner-ring {
+            width: 54px;
+            height: 54px;
+            border: 5px solid #fee2e2;
+            border-top-color: #cc0000;
+            border-radius: 50%;
+            margin: 0 auto 16px auto;
+            animation: spinLoader 0.85s linear infinite;
+        }
+        @keyframes spinLoader {
+            to { transform: rotate(360deg); }
+        }
+        .upload-overlay-title {
+            font-size: 16px;
+            font-weight: bold;
+            color: #111;
+            margin-bottom: 8px;
+        }
+        .upload-overlay-sub {
+            font-size: 13px;
+            color: #555;
+            line-height: 1.7;
+        }
+
+        .modal { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); justify-content: center; align-items: center; z-index: 9999; }
+        .modal-content { background: white; padding: 25px; border-radius: 12px; width: 450px; max-width: 90%; max-height: 85vh; overflow-y: auto; box-shadow: 0 4px 12px rgba(0,0,0,0.15); }
+        .modal-content.wide { width: 580px; }
+        .form-group { margin-bottom: 15px; display: flex; flex-direction: column; gap: 6px; }
+        .form-group label { font-size: 13px; font-weight: bold; color: #333; }
+        .form-group input, .form-group textarea, .form-group select { padding: 10px; border: 1px solid #ccc; border-radius: 6px; font-family: Tahoma, sans-serif; font-size: 14px; }
+        .close-btn { background: #ccc; color: #333; border: none; padding: 8px 15px; border-radius: 6px; cursor: pointer; font-weight: bold; }
+        
+        .tab-row { display: flex; gap: 10px; margin-bottom: 20px; border-bottom: 2px solid #eee; padding-bottom: 10px; }
+        .tab-btn { flex: 1; background: #f4f4f4; border: none; padding: 10px; border-radius: 8px; cursor: pointer; font-weight: bold; font-size: 14px; color: #555; text-align: center; }
+        .tab-btn.active { background: #cc0000; color: white; }
+
+        .verify-row { display: flex; gap: 8px; align-items: center; }
+        .verify-row input { flex: 1; }
+        .btn-verify { background-color: #1f2937; color: white; border: none; padding: 10px 12px; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 12px; white-space: nowrap; }
+        .btn-verify:hover { background-color: #111827; }
+
+        .forgot-link-btn { background: none; border: none; color: #065fd4; cursor: pointer; font-family: Tahoma, sans-serif; font-size: 12px; font-weight: bold; padding: 0; text-align: right; width: fit-content; }
+        .forgot-link-btn:hover { text-decoration: underline; }
+        .loc-pin-icon { width: 15px; height: 15px; flex-shrink: 0; display: inline-block; vertical-align: middle; color: #cc0000; }
+        .sidebar .loc-pin-icon { width: 18px; height: 18px; padding: 2px; border: 1.5px solid #cc0000; border-radius: 999px; background-color: #fef2f2; box-sizing: border-box; }
+
+        @media (max-width: 900px) {
+            header { padding: 10px 12px; gap: 6px; }
+            .logo-subtitle { display: none; }
+            .logo-title { font-size: 16px; }
+            .logo-icon-wrapper { width: 32px; height: 32px; }
+            .search-container { margin: 0 4px; max-width: 110px; }
+            .search-input { padding: 6px 8px; font-size: 12px; }
+            .search-btn { padding: 6px 8px; }
+            .mobile-fab-upload.logged-in { display: inline-flex; }
+            .sidebar { display: none !important; }
+            .main-container, .tags-bar { margin-right: 0 !important; padding: 15px; }
+            .main-container { padding-bottom: 88px; }
+            .mobile-bars-container { display: flex; }
+            .watch-layout { grid-template-columns: 1fr; }
+            .video-grid { grid-template-columns: repeat(2, 1fr); }
+            .admin-stats-grid { grid-template-columns: repeat(2, 1fr); }
+        }
+
+        @media (max-width: 600px) {
+            .video-grid { grid-template-columns: 1fr; }
+            .admin-stats-grid { grid-template-columns: 1fr; }
+        }
+    </style>
+</head>
+<body>
+
+    <div class="upload-overlay" id="uploadOverlay" role="status" aria-live="polite">
+        <div class="upload-overlay-card">
+            <div class="spinner-ring"></div>
+            <div class="upload-overlay-title" id="uploadOverlayTitle">در حال بارگذاری فایل...</div>
+            <div class="upload-overlay-sub" id="uploadOverlaySub">لطفاً تا پایان آپلود صبر کنید و صفحه را نبندید.</div>
+        </div>
+    </div>
+
+    <button type="button" class="mobile-fab-upload" id="mobileFabUpload" onclick="window.location.href='/?upload=true'">
+        ➕ بارگذاری ویدیو
+    </button>
+
+    <header>
+        <a class="logo-box" href="/">
+            <div class="logo-icon-wrapper">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="white" xmlns="http://www.w3.org/2000/svg">
+                    <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>
+                </svg>
+            </div>
+            <div class="logo-text-group">
+                <div class="logo-title">مهرنما</div>
+                <div class="logo-subtitle">تابش تصویرِ مهر</div>
+            </div>
+        </a>
+        <div class="search-container">
+            <input type="text" id="searchInput" class="search-input" placeholder="جستجو...">
+            <button class="search-btn" onclick="performSearch()">🔍</button>
+        </div>
+        <div class="header-actions" id="headerActions">
+            <button class="btn-outline" onclick="openLoginModal()">ورود</button>
+            <button class="btn-primary" onclick="openRegisterModal()">ثبت‌نام</button>
+        </div>
+    </header>
+
+    <div class="tags-bar" id="tagsBar">
+        <button class="tag-chip" data-tag="همه" onclick="filterByTag('همه')">همه</button>
+        <button class="tag-chip" data-tag="مدرسه" onclick="filterByTag('مدرسه')">مدرسه</button>
+        <button class="tag-chip" data-tag="بیماری" onclick="filterByTag('بیماری')">بیماری</button>
+        <button class="tag-chip" data-tag="جهیزیه" onclick="filterByTag('جهیزیه')">جهیزیه</button>
+        <button class="tag-chip" data-tag="کودکان" onclick="filterByTag('کودکان')">کودکان</button>
+        <button class="tag-chip" data-tag="نیازمندان" onclick="filterByTag('نیازمندان')">نیازمندان</button>
+        <button class="tag-chip" data-tag="خانه" onclick="filterByTag('خانه')">خانه</button>
+        <button class="tag-chip" data-tag="خانواده" onclick="filterByTag('خانواده')">خانواده</button>
+        <button class="tag-chip" data-tag="درمانگاه" onclick="filterByTag('درمانگاه')">درمانگاه</button>
+        <button class="tag-chip" data-tag="بیمارستان" onclick="filterByTag('بیمارستان')">بیمارستان</button>
+        <button class="tag-chip" data-tag="زندانی" onclick="filterByTag('زندانی')">زندانی</button>
+    </div>
+
+    <div class="mobile-bars-container" id="mobileBarsContainer">
+        <div class="mobile-bar-row" id="mobileSubsRow">
+            <span class="mobile-bar-label">اشتراک‌ها:</span>
+        </div>
+        <div class="mobile-bar-row" id="mobileProvincesRow">
+            <span class="mobile-bar-label" style="color: #2563eb;">مناطق:</span>
+        </div>
+    </div>
+
+    <div class="app-layout">
+        <aside class="sidebar" id="sidebarNav">
+            <div class="sidebar-item" onclick="window.location.href='/'">🏠 <span>خانه</span></div>
+            <div id="sidebarUploadSection"></div>
+            
+            <div class="sidebar-section-title">اشتراک‌های شما</div>
+            <div id="sidebarSubscriptions"></div>
+
+            <div class="sidebar-section-title" style="color: #2563eb;">منطقه مورد علاقه شما</div>
+            <div id="sidebarProvinces"></div>
+        </aside>
+
+        <main class="main-container" id="main-content">
+            <div class="content-grow" id="dynamicContent">
+                <p>در حال بارگذاری...</p>
+            </div>
+            <footer class="site-footer">
+                <span>مهرنما — تابش تصویرِ مهر</span>
+                <div class="footer-links">
+                    <button type="button" class="footer-link-btn" onclick="openUploadGuideModal()">راهنما و قوانین بارگذاری ویدیو</button>
+                    <button type="button" class="footer-link-btn" onclick="openPrivacyModal()">سیاست حریم خصوصی و کوکی‌ها</button>
+                </div>
+            </footer>
+        </main>
+    </div>
+
+    <div class="cookie-banner" id="cookieBanner" role="dialog" aria-label="اعلان کوکی و حریم خصوصی">
+        <div class="cookie-text">
+            این سامانه برای حفظ وضعیت ورود، ترجیحات کاربری و بهبود تجربه شما از کوکی‌ها و حافظه محلی مرورگر استفاده می‌کند. با ادامه استفاده از مهرنما، با استفاده از این موارد موافقت می‌کنید.
+        </div>
+        <div class="cookie-actions">
+            <button type="button" class="btn-outline" onclick="openPrivacyModal()">حریم خصوصی</button>
+            <button type="button" class="btn-primary" onclick="acceptCookies()">تایید و ادامه</button>
+        </div>
+    </div>
+
+    <div class="modal" id="uploadGuideModal">
+        <div class="modal-content wide">
+            <h3 style="margin-top:0;">راهنما و قوانین بارگذاری ویدیو در مهرنما</h3>
+            <div class="privacy-body">
+                <p>مهرنما کاری می‌کند که آدم‌ها بتوانند از هر جا روایت آدم‌ها را ببینند، همراه شوند و اگر دلشان خواست دست یاری دراز کنند.</p>
+
+                <h4>قوانین و شرایط بارگذاری ویدیو</h4>
+                <ul>
+                    <li><strong>۱. کاربران حقیقی:</strong>
+                        <ul>
+                            <li><strong>شرایط انتشار:</strong> افراد حقیقی به شرط ارائه اطلاعات دقیق و صحیح و رعایت کامل قوانین جمهوری اسلامی ایران می‌توانند ویدیو بارگذاری کنند.</li>
+                            <li><strong>احراز هویت:</strong> برای اینکه اعتماد و شفافیت در فضا کاملاً برقرار بماند، حساب‌های حقیقی توسط تیم مهرنما احراز هویت می‌شوند.</li>
+                        </ul>
+                    </li>
+                    <li><strong>۲. کاربران حقوقی (موسسات خیریه و سایر موسسات فعال در امور خیریه):</strong>
+                        <ul>
+                            <li><strong>روایت با احترام و صداقت:</strong> کاربران حقوقی—اعم از موسسات نیکوکاری و خیریه یا سایر موسسات و مجموعه‌هایی که فعالیت خیریه و عام‌المنفعه انجام می‌دهند—می‌توانند ویدیوهای مربوط به افراد و طرح‌ها را با رضایت کامل خودشان و با رعایت حقوق و کرامت انسانی منتشر کنند؛ یا حتی خودشان بی‌واسطه و صادقانه جلوی دوربین بنشینند و مواردی را که نیاز به کمک دارند، مستقیم با مخاطبان در سراسر دنیا مطرح کنند.</li>
+                            <li><strong>ثبت لوکیشن دقیق:</strong> نوشتن لوکیشن و منطقه در همه ویدیوها ضروری است تا همشهری‌ها و هم‌محله‌ای‌ها—چه داخل کشور و چه هر جای دیگری از دنیا—خیلی راحت موارد نزدیک به خودشان را پیدا کنند و کمک برسانند.</li>
+                        </ul>
+                    </li>
+                    <li><strong>۳. شرکت‌ها و حامیان مسئولیت اجتماعی:</strong>
+                        <ul>
+                            <li><strong>حضور در مهرنما:</strong> شرکت‌ها و مجموعه‌هایی که کار مسئولیت اجتماعی یا فعالیت خیریه انجام می‌دهند، با کمال میل می‌توانند به عنوان کاربر حقوقی در مهرنما حساب کاربری داشته باشند.</li>
+                            <li><strong>پیدا کردن دقیق‌ترین موارد:</strong> ما در مهرنما با الگوریتم‌های پیشرفته هوش مصنوعی که در سامانه پیاده‌سازی کرده‌ایم، به کاربران حقوقی و حامیان کمک می‌کنیم دقیق‌ترین افراد، پروژه‌ها و مواردی را که با اولویت و حوزه کاری‌شان هم‌خوانی دارد، پیدا کنند.</li>
+                        </ul>
+                    </li>
+                    <li><strong>۴. تمرکز داستان و گزارش مستمر و شفاف:</strong>
+                        <ul>
+                            <li><strong>داستان فرد یا پروژه مشخص:</strong> هر ویدیو باید حول محور داستان یک فرد یا یک پروژه مشخص روایت شود تا مخاطب بتواند با روایت آن کلیپ ارتباط و اعتماد پیدا کند؛ و از کلی‌گویی‌های مبهم یا غیرضروری پرهیز شود تا برای مخاطبانی که ممکن است از هر گوشه جهان ویدیو را ببینند شفاف، ملموس و جذاب باشد.</li>
+                            <li><strong>ارتباط، پیگیری و گزارش مستمر و شفاف:</strong> با ارتباط، پیگیری و گزارش‌های مستمر، شفاف و صمیمانه، کاربران حقیقی و حقوقی می‌توانند اعتماد مخاطبان را حفظ کرده و همراهان موثر خود را پیدا کنند.</li>
+                        </ul>
+                    </li>
+                    <li><strong>۵. ضوابط فنی فایل ویدیویی:</strong>
+                        <ul>
+                            <li><strong>نوع فایل و مدت زمان:</strong> صرفاً فایل‌های ویدیویی (با حداکثر مدت زمان ۱۰ دقیقه) مجاز به بارگذاری هستند.</li>
+                        </ul>
+                    </li>
+                </ul>
+
+                <h4>مراحل بارگذاری ویدیو در سامانه</h4>
+                <ol>
+                    <li><strong>ورود به حساب کاربری:</strong> ابتدا با حساب حقیقی یا حقوقی خود وارد مهرنما شوید.</li>
+                    <li><strong>باز کردن بخش بارگذاری:</strong> از منوی کناری یا دکمه بارگذاری ویدیو وارد صفحه ارسال محتوا شوید.</li>
+                    <li><strong>تکمیل مشخصات و لوکیشن:</strong> عنوان شفاف، استان و شهر/منطقه دقیق و توضیحات کامل، صادقانه و شفاف را وارد کنید.</li>
+                    <li><strong>انتخاب فایل و انتشار:</strong> فایل ویدیویی (تا ۱۰ دقیقه) را انتخاب و گزینه انتشار را بزنید تا در سامانه ثبت شود.</li>
+                </ol>
+
+                <div class="guide-quote">
+                    <strong>مهرنما</strong>؛ جایی که صداقت، شفافیت و موقعیت‌محوری دست به دست هم می‌دهند تا یاری‌رسانی به هم‌نوع، سریع‌تر و اثرگذارتر به دست اهل دل در سراسر کره زمین برسد.
+                </div>
+            </div>
+            <div style="display: flex; justify-content: flex-end; margin-top: 18px;">
+                <button class="btn-primary" onclick="closeUploadGuideModal()">بستن</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal" id="privacyModal">
+        <div class="modal-content wide">
+            <h3 style="margin-top:0;">سیاست حریم خصوصی و کوکی‌ها</h3>
+            <div class="privacy-body">
+                <h4>۱. اطلاعاتی که جمع‌آوری می‌شوند</h4>
+                <ul>
+                    <li>در زمان ثبت‌نام کاربران حقیقی: نام، نام خانوادگی، کد ملی، شماره همراه منطبق با کد ملی و ایمیل (همراه با کد تایید ایمیل).</li>
+                    <li>در زمان ثبت‌نام کاربران حقوقی (موسسات خیریه و سایر موسسات): نام موسسه، شماره ثبت، نام و نام خانوادگی مدیر موسسه، کد ملی مدیر، شماره همراه مدیر، ایمیل، موقعیت فعالیت و رمز عبور.</li>
+                    <li>در زمان فعالیت در سایت: ویدیوها و پروژه‌های بارگذاری‌شده توسط کاربران حقیقی و حقوقی، نظرات، پسندیدن‌ها و اشتراک‌ها.</li>
+                </ul>
+
+                <h4>۲. کوکی‌ها و حافظه محلی (Cookies & Local Storage)</h4>
+                <p>ما از حافظه محلی مرورگر (مانند ذخیره اطلاعات جلسه ورود کاربر و وضعیت تایید کوکی‌ها) و کوکی‌های ضروری فنی استفاده می‌کنیم تا حساب شما فعال بماند و بخش‌های کاربری به درستی کار کنند. در حال حاضر از کوکی‌های تبلیغاتی شخص ثالث استفاده نمی‌شود.</p>
+
+                <h4>۳. نگهداری و امنیت اطلاعات</h4>
+                <p>رمزهای عبور به‌صورت هش‌شده ذخیره می‌شوند و اطلاعات حساب کاربری صرفاً برای ارائه خدمات سامانه، احراز هویت و شفافیت فعالیت‌های خیرخواهانه به کار می‌رود و بدون مجوز در اختیار اشخاص ثالث غیرمرتبط قرار نمی‌گیرد.</p>
+
+                <h4>۴. ارتباط با ما</h4>
+                <p>برای پرسش درباره حریم خصوصی یا درخواست بررسی حساب خود می‌توانید از طریق ایمیل <strong>mehrnama.info@gmail.com</strong> با ما در ارتباط باشید.</p>
+            </div>
+            <div style="display: flex; justify-content: flex-end; margin-top: 18px;">
+                <button class="btn-primary" onclick="closePrivacyModal()">بستن</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal" id="loginModal">
+        <div class="modal-content">
+            <h3 style="margin-top:0;">ورود به سامانه</h3>
+            <div class="form-group">
+                <label>ایمیل</label>
+                <input type="email" id="loginEmail" placeholder="example@gmail.com">
+            </div>
+            <div class="form-group">
+                <label>رمز عبور</label>
+                <input type="password" id="loginPass" placeholder="******">
+                <button type="button" class="forgot-link-btn" onclick="openForgotPasswordModal()">رمز عبور را فراموش کرده‌اید؟</button>
+            </div>
+            <div style="display: flex; justify-content: space-between; margin-top: 15px;">
+                <button class="close-btn" onclick="closeLoginModal()">انصراف</button>
+                <button class="btn-primary" onclick="handleLogin()">تایید ورود</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal" id="forgotPasswordModal">
+        <div class="modal-content">
+            <h3 style="margin-top:0;">بازیابی رمز عبور</h3>
+            <p style="font-size: 12px; color: #666; margin-top: -8px; margin-bottom: 15px;">ایمیل ثبت‌شده در حساب کاربری را وارد کنید تا کد بازیابی ارسال شود.</p>
+            <div class="form-group">
+                <label>ایمیل حساب کاربری</label>
+                <div class="verify-row">
+                    <input type="email" id="forgotEmail" placeholder="example@gmail.com">
+                    <button type="button" class="btn-verify" onclick="sendResetCode()">ارسال کد بازیابی</button>
+                </div>
+            </div>
+            <div class="form-group">
+                <label>کد بازیابی ۶ رقمی</label>
+                <input type="text" id="forgotCode" placeholder="کد ارسال‌شده به ایمیل...">
+            </div>
+            <div class="form-group">
+                <label>رمز عبور جدید (حداقل ۶ کاراکتر)</label>
+                <input type="password" id="forgotNewPass" placeholder="******">
+            </div>
+            <div style="display: flex; justify-content: space-between; margin-top: 15px;">
+                <button class="close-btn" onclick="closeForgotPasswordModal()">انصراف</button>
+                <button class="btn-primary" onclick="handleResetPassword()">ثبت رمز جدید</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal" id="registerModal">
+        <div class="modal-content">
+            <h3 style="margin-top:0;">ثبت‌نام در مهرنما</h3>
+            <div class="tab-row">
+                <button class="tab-btn active" id="regTabReal" onclick="switchRegType('real')">کاربر حقیقی</button>
+                <button class="tab-btn" id="regTabLegal" onclick="switchRegType('legal')">کاربر حقوقی</button>
+            </div>
+            
+            <div id="regRealFields">
+                <div class="form-group">
+                    <label>نام منطبق با کد ملی (فقط فارسی)</label>
+                    <input type="text" id="regRealFirstName" placeholder="نام منطبق با کد ملی...">
+                </div>
+                <div class="form-group">
+                    <label>نام خانوادگی منطبق با کد ملی (فقط فارسی)</label>
+                    <input type="text" id="regRealLastName" placeholder="نام خانوادگی منطبق با کد ملی...">
+                </div>
+                <div class="form-group">
+                    <label>کد ملی</label>
+                    <input type="text" id="regRealNationalId" maxlength="10" inputmode="numeric" placeholder="کد ملی ۱۰ رقمی (فقط ۱۰ رقم)...">
+                </div>
+                <div class="form-group">
+                    <label>شماره همراه منطبق با دارنده کد ملی</label>
+                    <input type="text" id="regRealPhone" placeholder="09123456789">
+                </div>
+                <div class="form-group">
+                    <label>ایمیل</label>
+                    <input type="email" id="regRealEmail" placeholder="example@gmail.com">
+                </div>
+                <div class="form-group">
+                    <label>کد تایید ارسال‌شده به ایمیل</label>
+                    <div class="verify-row">
+                        <input type="text" id="regRealCode" placeholder="کد ۶ رقمی...">
+                        <button type="button" class="btn-verify" onclick="sendVerificationCode('real')">ارسال کد تایید</button>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label>رمز عبور</label>
+                    <input type="password" id="regRealPass" placeholder="******">
+                </div>
+            </div>
+
+            <div id="regLegalFields" style="display: none;">
+                <div class="helper-hint">
+                    مخصوص موسسات خیریه و سایر موسسات یا مجموعه‌هایی که فعالیت خیریه یا عام‌المنفعه انجام می‌دهند.
+                </div>
+                <div class="form-group">
+                    <label>نام موسسه / مجموعه (کاربر حقوقی — فقط فارسی)</label>
+                    <input type="text" id="regLegalName" placeholder="نام موسسه، خیریه یا مجموعه...">
+                </div>
+                <div class="form-group">
+                    <label>شماره ثبت</label>
+                    <input type="text" id="regLegalRegNo" placeholder="شماره ثبت موسسه...">
+                </div>
+                <div class="form-group">
+                    <label>نام مدیر موسسه (فقط فارسی)</label>
+                    <input type="text" id="regLegalManagerFirstName" placeholder="نام مدیر موسسه...">
+                </div>
+                <div class="form-group">
+                    <label>نام خانوادگی مدیر موسسه (فقط فارسی)</label>
+                    <input type="text" id="regLegalManagerLastName" placeholder="نام خانوادگی مدیر موسسه...">
+                </div>
+                <div class="form-group">
+                    <label>کد ملی مدیر موسسه</label>
+                    <input type="text" id="regLegalManagerNationalId" maxlength="10" inputmode="numeric" placeholder="کد ملی ۱۰ رقمی مدیر موسسه...">
+                </div>
+                <div class="form-group">
+                    <label>شماره همراه مدیر موسسه (منطبق با کد ملی مدیر)</label>
+                    <input type="text" id="regLegalManagerPhone" placeholder="09123456789">
+                </div>
+                <div class="form-group">
+                    <label>ایمیل موسسه</label>
+                    <input type="email" id="regLegalEmail" placeholder="org@gmail.com">
+                </div>
+                <div class="form-group">
+                    <label>کد تایید ارسال‌شده به ایمیل</label>
+                    <div class="verify-row">
+                        <input type="text" id="regLegalCode" placeholder="کد ۶ رقمی...">
+                        <button type="button" class="btn-verify" onclick="sendVerificationCode('legal')">ارسال کد تایید</button>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label>استان فعالیت</label>
+                    <input type="text" id="regLegalProvince" placeholder="مثلا تهران">
+                </div>
+                <div class="form-group">
+                    <label>شهر فعالیت</label>
+                    <input type="text" id="regLegalCity" placeholder="مثلا تهران">
+                </div>
+                <div class="form-group">
+                    <label>محله یا منطقه فعالیت</label>
+                    <input type="text" id="regLegalDistrict" placeholder="مثلا تجریش">
+                </div>
+                <div class="form-group">
+                    <label>رمز عبور</label>
+                    <input type="password" id="regLegalPass" placeholder="******">
+                </div>
+            </div>
+
+            <div style="display: flex; justify-content: space-between; margin-top: 15px;">
+                <button class="close-btn" onclick="closeRegisterModal()">انصراف</button>
+                <button class="btn-primary" onclick="handleRegister()">تایید و ثبت‌نام</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="modal" id="reportModal">
+        <div class="modal-content">
+            <h3 style="margin-top:0;" id="reportModalTitle">ثبت گزارش</h3>
+            <p style="font-size: 12px; color: #666; margin-top: -6px; margin-bottom: 14px;" id="reportModalTargetLabel"></p>
+            <div class="form-group">
+                <label>دلیل گزارش</label>
+                <select id="reportReason">
+                    <option value="محتوای مغایر با قوانین یا کرامت انسانی">محتوای مغایر با قوانین یا کرامت انسانی</option>
+                    <option value="اطلاعات نادرست یا گمراه‌کننده">اطلاعات نادرست یا گمراه‌کننده</option>
+                    <option value="نقض حریم خصوصی یا عدم رضایت">نقض حریم خصوصی یا عدم رضایت</option>
+                    <option value="اسپم، تبلیغات نامرتبط یا سوءاستفاده">اسپم، تبلیغات نامرتبط یا سوءاستفاده</option>
+                    <option value="سایر موارد">سایر موارد</option>
+                </select>
+            </div>
+            <div class="form-group">
+                <label>توضیحات تکمیلی (اختیاری)</label>
+                <textarea id="reportDesc" rows="3" placeholder="جزئیات بیشتر برای بررسی ادمین را بنویسید..."></textarea>
+            </div>
+            <div style="display: flex; justify-content: space-between; margin-top: 15px;">
+                <button class="close-btn" onclick="closeReportModal()">انصراف</button>
+                <button class="btn-primary" id="submitReportBtn" onclick="submitReport()">ارسال گزارش</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const ADMIN_EMAIL = 'contact.hamed.khalili@gmail.com';
+        let currentRegType = 'real';
+        let adminCache = null;
+        let currentAdminTab = 'projects';
+
+        function getLocationPinIcon() {
+            return `<svg class="loc-pin-icon" viewBox="0 0 24 24" fill="none" stroke="#cc0000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21.5C12 21.5 5.5 14.3 5.5 9.2C5.5 5.61 8.41 2.7 12 2.7C15.59 2.7 18.5 5.61 18.5 9.2C18.5 14.3 12 21.5 12 21.5Z"/><circle cx="12" cy="9.2" r="2.2"/></svg>`;
+        }
+
+        function isAdminUser(user) {
+            if (!user) return false;
+            const email = String(user.email || '').trim().toLowerCase();
+            return Boolean(email === ADMIN_EMAIL && user.admin_token);
+        }
+
+        function sortProjectsByLikes(projects) {
+            return [...projects].sort((a, b) => {
+                const likesA = Number(a.likes) || 0;
+                const likesB = Number(b.likes) || 0;
+                if (likesB !== likesA) {
+                    return likesB - likesA;
+                }
+                return (Number(b.id) || 0) - (Number(a.id) || 0);
+            });
+        }
+
+        function showUploadLoading(titleText, subText) {
+            const overlay = document.getElementById('uploadOverlay');
+            const titleEl = document.getElementById('uploadOverlayTitle');
+            const subEl = document.getElementById('uploadOverlaySub');
+            if (titleEl && titleText) titleEl.innerText = titleText;
+            if (subEl && subText) subEl.innerText = subText;
+            if (overlay) overlay.classList.add('show');
+        }
+
+        function hideUploadLoading() {
+            const overlay = document.getElementById('uploadOverlay');
+            if (overlay) overlay.classList.remove('show');
+        }
+
+        function getMainContentContainer() {
+            return document.getElementById('dynamicContent') || document.getElementById('main-content');
+        }
+
+        function formatJalaliDate(dateInput) {
+            if (!dateInput) return '';
+            const date = new Date(dateInput);
+            if (Number.isNaN(date.getTime())) return '';
+            try {
+                const datePart = new Intl.DateTimeFormat('fa-IR-u-ca-persian', {
+                    year: 'numeric',
+                    month: 'long',
+                    day: 'numeric'
+                }).format(date);
+
+                const timePart = new Intl.DateTimeFormat('fa-IR-u-ca-persian', {
+                    hour: '2-digit',
+                    minute: '2-digit'
+                }).format(date);
+
+                return `${datePart} - ساعت ${timePart}`;
+            } catch (e) {
+                return date.toLocaleDateString('fa-IR');
+            }
+        }
+
+        function isVideoFile(filePath) {
+            if (!filePath) return false;
+            return /\.(mp4|mkv|mov|webm|ogg)(\?.*)?$/i.test(filePath);
+        }
+
+        function renderMediaElement(filePath, altText, isWatchPage = false) {
+            const safeSrc = filePath || '';
+            if (isVideoFile(safeSrc)) {
+                const videoPosterSrc = safeSrc.includes('#') ? safeSrc : `${safeSrc}#t=0.1`;
+                if (isWatchPage) {
+                    return `<video id="mainWatchVideo" src="${videoPosterSrc}" controls playsinline webkit-playsinline preload="metadata"></video>`;
+                }
+                return `
+                    <video src="${videoPosterSrc}" muted playsinline webkit-playsinline preload="metadata"></video>
+                    <span class="video-play-badge">▶ ویدیو</span>
+                `;
+            }
+            return `<img src="${safeSrc || 'https://picsum.photos/600/400'}" alt="${altText || 'ویدیو'}">`;
+        }
+
+        let pendingReportContext = null;
+
+        function openReportModal(targetType, targetId, targetLabel) {
+            pendingReportContext = {
+                target_type: targetType,
+                target_id: Number(targetId)
+            };
+            const titleEl = document.getElementById('reportModalTitle');
+            const subEl = document.getElementById('reportModalTargetLabel');
+            const descEl = document.getElementById('reportDesc');
+            if (titleEl) {
+                titleEl.innerText = targetType === 'video' ? '🚩 گزارش ویدیو' : '🚩 گزارش کاربر / حساب';
+            }
+            if (subEl) {
+                subEl.innerText = targetLabel ? `مورد گزارش: ${targetLabel}` : '';
+            }
+            if (descEl) descEl.value = '';
+            document.getElementById('reportModal').style.display = 'flex';
+        }
+
+        function closeReportModal() {
+            pendingReportContext = null;
+            document.getElementById('reportModal').style.display = 'none';
+        }
+
+        async function submitReport() {
+            if (!pendingReportContext) return;
+            const reasonEl = document.getElementById('reportReason');
+            const descEl = document.getElementById('reportDesc');
+            const btn = document.getElementById('submitReportBtn');
+            const user = getLoggedInUser();
+
+            const reason = reasonEl ? reasonEl.value.trim() : '';
+            const description = descEl ? descEl.value.trim() : '';
+
+            if (!reason) {
+                alert('لطفاً دلیل گزارش را انتخاب کنید.');
+                return;
+            }
+
+            if (btn) btn.disabled = true;
+            try {
+                const res = await fetch('/api/reports', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        target_type: pendingReportContext.target_type,
+                        target_id: pendingReportContext.target_id,
+                        reason,
+                        description,
+                        reporter_id: user ? user.id : null,
+                        reporter_name: user ? user.name : 'کاربر مهمان'
+                    })
+                });
+                const data = await res.json();
+                if (btn) btn.disabled = false;
+                if (data.success) {
+                    alert(data.message || 'گزارش شما با موفقیت ثبت شد.');
+                    closeReportModal();
+                } else {
+                    alert(data.error || 'خطا در ثبت گزارش.');
+                }
+            } catch (err) {
+                if (btn) btn.disabled = false;
+                console.error(err);
+                alert('خطا در ارتباط با سرور.');
+            }
+        }
+
+        function getReportStatusBadge(status) {
+            if (status === 'reviewed') return `<span class="status-pill status-reviewed">بررسی‌شده</span>`;
+            if (status === 'dismissed') return `<span class="status-pill status-dismissed">ردشده / بسته</span>`;
+            return `<span class="status-pill status-pending">در انتظار بررسی</span>`;
+        }
+
+        function getUploaderBadge(uploaderType) {
+            if (uploaderType === 'real') {
+                return `<span class="uploader-badge real">کاربر حقیقی</span>`;
+            }
+            return `<span class="uploader-badge legal">کاربر حقوقی</span>`;
+        }
+
+        function initCookieConsent() {
+            const consent = localStorage.getItem('mehrnama_cookie_consent');
+            const banner = document.getElementById('cookieBanner');
+            if (!consent && banner) {
+                banner.classList.add('show');
+            }
+        }
+
+        function acceptCookies() {
+            localStorage.setItem('mehrnama_cookie_consent', 'accepted');
+            document.cookie = 'mehrnama_cookie_consent=accepted; max-age=31536000; path=/; SameSite=Lax';
+            const banner = document.getElementById('cookieBanner');
+            if (banner) {
+                banner.classList.remove('show');
+            }
+        }
+
+        function openUploadGuideModal() {
+            document.getElementById('uploadGuideModal').style.display = 'flex';
+        }
+
+        function closeUploadGuideModal() {
+            document.getElementById('uploadGuideModal').style.display = 'none';
+        }
+
+        function openPrivacyModal() {
+            document.getElementById('privacyModal').style.display = 'flex';
+        }
+
+        function closePrivacyModal() {
+            document.getElementById('privacyModal').style.display = 'none';
+        }
+
+        function getLoggedInUser() {
+            let user = localStorage.getItem('mehrnama_user');
+            return user ? JSON.parse(user) : null;
+        }
+
+        function updateHeaderUser() {
+            let user = getLoggedInUser();
+            let headerActions = document.getElementById('headerActions');
+            let fab = document.getElementById('mobileFabUpload');
+
+            if (user) {
+                const adminBtnHtml = isAdminUser(user)
+                    ? `<button class="btn-admin" onclick="window.location.href='/?admin=true'">🛡️ داشبورد ادمین</button>`
+                    : '';
+                headerActions.innerHTML = `
+                    ${adminBtnHtml}
+                    <span style="font-size: 12px; font-weight: bold; color: #333; max-width: 85px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">👤 ${user.name}</span>
+                    <button class="btn-outline" onclick="handleLogout()" style="padding: 6px 10px; font-size: 12px;">خروج</button>
+                `;
+                if (fab) fab.classList.add('logged-in');
+            } else {
+                headerActions.innerHTML = `
+                    <button class="btn-outline" onclick="openLoginModal()">ورود</button>
+                    <button class="btn-primary" onclick="openRegisterModal()">ثبت‌نام</button>
+                `;
+                if (fab) fab.classList.remove('logged-in');
+            }
+        }
+
+        async function sendVerificationCode(type) {
+            let emailInput = document.getElementById(type === 'real' ? 'regRealEmail' : 'regLegalEmail');
+            let email = emailInput ? emailInput.value.trim() : '';
+
+            if (!email) {
+                alert('لطفاً ابتدا ایمیل خود را وارد کنید.');
+                return;
+            }
+
+            try {
+                let res = await fetch('/api/send-verification-code', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email })
+                });
+                let data = await res.json();
+
+                if (data.success) {
+                    alert(data.message || 'کد تایید به ایمیل شما ارسال شد.');
+                } else {
+                    alert(data.error || 'خطا در ارسال کد تایید.');
+                }
+            } catch (err) {
+                console.error(err);
+                alert('خطا در ارتباط با سرور.');
+            }
+        }
+
+        async function sendResetCode() {
+            let email = document.getElementById('forgotEmail').value.trim();
+            if (!email) {
+                alert('لطفاً ایمیل خود را وارد کنید.');
+                return;
+            }
+
+            try {
+                let res = await fetch('/api/forgot-password/send-code', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email })
+                });
+                let data = await res.json();
+
+                if (data.success) {
+                    alert(data.message || 'کد بازیابی به ایمیل شما ارسال شد.');
+                } else {
+                    alert(data.error || 'خطا در ارسال کد بازیابی.');
+                }
+            } catch (err) {
+                console.error(err);
+                alert('خطا در ارتباط با سرور.');
+            }
+        }
+
+        async function handleResetPassword() {
+            let email = document.getElementById('forgotEmail').value.trim();
+            let code = document.getElementById('forgotCode').value.trim();
+            let new_password = document.getElementById('forgotNewPass').value.trim();
+
+            if (!email || !code || !new_password) {
+                alert('لطفاً ایمیل، کد بازیابی و رمز عبور جدید را وارد کنید.');
+                return;
+            }
+
+            try {
+                let res = await fetch('/api/forgot-password/reset', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ email, code, new_password })
+                });
+                let data = await res.json();
+
+                if (data.success) {
+                    alert(data.message || 'رمز عبور شما با موفقیت تغییر کرد.');
+                    closeForgotPasswordModal();
+                    openLoginModal();
+                } else {
+                    alert(data.error || 'خطا در بازیابی رمز عبور.');
+                }
+            } catch (err) {
+                console.error(err);
+                alert('خطا در ارتباط با سرور.');
+            }
+        }
+
+        async function handleLogin() {
+            let email = document.getElementById('loginEmail').value.trim();
+            let password = document.getElementById('loginPass').value.trim();
+
+            if (!email || !password) {
+                alert('لطفاً ایمیل و رمز عبور را کامل وارد کنید.');
+                return;
+            }
+
+            try {
+                let res = await fetch('/api/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        email: email,
+                        password: password
+                    })
+                });
+                let data = await res.json();
+
+                if (data.success) {
+                    localStorage.setItem('mehrnama_user', JSON.stringify(data.user));
+                    closeLoginModal();
+                    updateHeaderUser();
+                    alert('ورود با موفقیت انجام شد!');
+                    if (isAdminUser(data.user) && window.location.search.includes('admin=true')) {
+                        loadAdminDashboard();
+                    } else {
+                        location.reload();
+                    }
+                } else {
+                    alert(data.error || 'خطا در ورود به سامانه.');
+                }
+            } catch (err) {
+                console.error(err);
+                alert('خطا در ارتباط با سرور.');
+            }
+        }
+
+        async function handleRegister() {
+            let isReal = currentRegType === 'real';
+
+            let email = isReal
+                ? document.getElementById('regRealEmail').value.trim()
+                : document.getElementById('regLegalEmail').value.trim();
+            let verification_code = isReal
+                ? document.getElementById('regRealCode').value.trim()
+                : document.getElementById('regLegalCode').value.trim();
+            let password = isReal
+                ? document.getElementById('regRealPass').value.trim()
+                : document.getElementById('regLegalPass').value.trim();
+
+            if (!email || !verification_code || !password) {
+                alert('لطفاً ایمیل، کد تایید و رمز عبور را کامل وارد کنید.');
+                return;
+            }
+
+            let payload = {
+                user_type: currentRegType,
+                email: email,
+                verification_code: verification_code,
+                password: password
+            };
+
+            const persianNameRegex = /^[؀-ۿ\s‌]+$/;
+            const hasLatinRegex = /[A-Za-z]/;
+            const normalizeDigits = (val) => String(val || '').trim()
+                .replace(/[۰-۹]/g, d => String(d.charCodeAt(0) - 1776))
+                .replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 1632));
+            const tenDigitRegex = /^\d{10}$/;
+
+            const isValidPersianName = (val) => {
+                const s = String(val || '').trim();
+                return Boolean(s) && !hasLatinRegex.test(s) && persianNameRegex.test(s);
+            };
+
+            if (isReal) {
+                let first_name = document.getElementById('regRealFirstName').value.trim();
+                let last_name = document.getElementById('regRealLastName').value.trim();
+                let national_id = normalizeDigits(document.getElementById('regRealNationalId').value.trim());
+                let phone = normalizeDigits(document.getElementById('regRealPhone').value.trim());
+
+                if (!first_name || !last_name || !national_id || !phone) {
+                    alert('لطفاً نام، نام خانوادگی، کد ملی و شماره همراه منطبق با کد ملی را کامل وارد کنید.');
+                    return;
+                }
+                if (!isValidPersianName(first_name) || !isValidPersianName(last_name)) {
+                    alert('نام و نام خانوادگی باید فقط به حروف فارسی نوشته شوند و حروف انگلیسی مجاز نیست.');
+                    return;
+                }
+                if (!tenDigitRegex.test(national_id)) {
+                    alert('کد ملی باید دقیقاً ۱۰ رقم باشد.');
+                    return;
+                }
+
+                payload.first_name = first_name;
+                payload.last_name = last_name;
+                payload.national_id = national_id;
+                payload.phone = phone;
+            } else {
+                let name = document.getElementById('regLegalName').value.trim();
+                let reg_no = document.getElementById('regLegalRegNo').value.trim();
+                let manager_first_name = document.getElementById('regLegalManagerFirstName').value.trim();
+                let manager_last_name = document.getElementById('regLegalManagerLastName').value.trim();
+                let manager_national_id = normalizeDigits(document.getElementById('regLegalManagerNationalId').value.trim());
+                let manager_phone = normalizeDigits(document.getElementById('regLegalManagerPhone').value.trim());
+
+                if (!name || !reg_no || !manager_first_name || !manager_last_name || !manager_national_id || !manager_phone) {
+                    alert('لطفاً نام موسسه، شماره ثبت و مشخصات کامل مدیر موسسه (نام، نام خانوادگی، کد ملی و شماره همراه) را وارد کنید.');
+                    return;
+                }
+                if (!isValidPersianName(name) || !isValidPersianName(manager_first_name) || !isValidPersianName(manager_last_name)) {
+                    alert('نام موسسه، نام مدیر و نام خانوادگی مدیر باید فقط به حروف فارسی نوشته شوند و حروف انگلیسی مجاز نیست.');
+                    return;
+                }
+                if (!tenDigitRegex.test(manager_national_id)) {
+                    alert('کد ملی مدیر موسسه باید دقیقاً ۱۰ رقم باشد.');
+                    return;
+                }
+
+                payload.name = name;
+                payload.reg_no = reg_no;
+                payload.manager_first_name = manager_first_name;
+                payload.manager_last_name = manager_last_name;
+                payload.manager_national_id = manager_national_id;
+                payload.manager_phone = manager_phone;
+                payload.province = document.getElementById('regLegalProvince').value.trim() || null;
+                payload.city = document.getElementById('regLegalCity').value.trim() || null;
+                payload.district = document.getElementById('regLegalDistrict').value.trim() || null;
+            }
+
+            try {
+                let res = await fetch('/api/register', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                let data = await res.json();
+
+                if (data.success) {
+                    localStorage.setItem('mehrnama_user', JSON.stringify(data.user));
+                    closeRegisterModal();
+                    updateHeaderUser();
+                    alert('ثبت‌نام و ورود با موفقیت در دیتابیس انجام شد!');
+                    location.reload();
+                } else {
+                    alert(data.error || 'خطا در ثبت‌نام.');
+                }
+            } catch (err) {
+                console.error(err);
+                alert('خطا در ارتباط با سرور.');
+            }
+        }
+
+        function handleLogout() {
+            localStorage.removeItem('mehrnama_user');
+            updateHeaderUser();
+            alert('از حساب کاربری خارج شدید');
+            location.reload();
+        }
+
+        function openLoginModal() { document.getElementById('loginModal').style.display = 'flex'; }
+        function closeLoginModal() { document.getElementById('loginModal').style.display = 'none'; }
+        function openRegisterModal() { document.getElementById('registerModal').style.display = 'flex'; }
+        function closeRegisterModal() { document.getElementById('registerModal').style.display = 'none'; }
+        function openForgotPasswordModal() {
+            closeLoginModal();
+            document.getElementById('forgotPasswordModal').style.display = 'flex';
+        }
+        function closeForgotPasswordModal() { document.getElementById('forgotPasswordModal').style.display = 'none'; }
+
+        function switchRegType(type) {
+            currentRegType = type;
+            document.getElementById('regTabReal').className = type === 'real' ? 'tab-btn active' : 'tab-btn';
+            document.getElementById('regTabLegal').className = type === 'legal' ? 'tab-btn active' : 'tab-btn';
+            document.getElementById('regRealFields').style.display = type === 'real' ? 'block' : 'none';
+            document.getElementById('regLegalFields').style.display = type === 'legal' ? 'block' : 'none';
+        }
+
+        const provincesList = [
+            'تهران', 'اصفهان', 'خراسان رضوی', 'فارس', 'آذربایجان شرقی',
+            'خوزستان', 'مازندران', 'گیلان', 'کرمان', 'البرز',
+            'قم', 'کرمانشاه', 'سیستان و بلوچستان', 'هرمزگان', 'یزد'
+        ];
+
+        async function getSubscriptions() {
+            let user = getLoggedInUser();
+            if (!user) return [];
+            try {
+                let res = await fetch(`/api/subscriptions/${user.id}`);
+                let data = await res.json();
+                return Array.isArray(data) ? data : [];
+            } catch (e) {
+                return [];
+            }
+        }
+
+        async function toggleSubscribe(charityId, charityName) {
+            let user = getLoggedInUser();
+            if (!user) {
+                alert('لطفاً برای عضویت و دنبال کردن کانال‌ها، ابتدا وارد سامانه شوید.');
+                openLoginModal();
+                return;
+            }
+
+            try {
+                let res = await fetch('/api/subscriptions/toggle', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ user_id: user.id, charity_id: charityId, charity_name: charityName })
+                });
+                let data = await res.json();
+                if (data.success) {
+                    renderSidebar();
+                    
+                    let subBtn = document.getElementById('subscribeBtn');
+                    if (subBtn) {
+                        subBtn.className = data.subscribed ? 'btn-subscribed' : 'btn-subscribe';
+                        subBtn.innerText = data.subscribed ? 'مشترک شده ✓' : 'عضویت (Subscribe)';
+                    }
+                    let channelSubBtn = document.getElementById('channelSubBtn');
+                    if (channelSubBtn) {
+                        channelSubBtn.className = data.subscribed ? 'btn-subscribed' : 'btn-subscribe';
+                        channelSubBtn.innerText = data.subscribed ? 'مشترک شده ✓' : 'عضویت (Subscribe)';
+                    }
+                }
+            } catch (err) {
+                console.error(err);
+                alert('خطا در ارتباط با سرور.');
+            }
+        }
+
+        async function renderSidebar(activeProvince = null) {
+            let subs = await getSubscriptions();
+            let user = getLoggedInUser();
+            
+            let mobileSubsRow = document.getElementById('mobileSubsRow');
+            if (mobileSubsRow) {
+                mobileSubsRow.innerHTML = '<span class="mobile-bar-label">اشتراک‌ها:</span>';
+                if (isAdminUser(user)) {
+                    let adminChip = document.createElement('div');
+                    adminChip.className = 'mobile-item-chip active';
+                    adminChip.innerHTML = '🛡️ داشبورد ادمین';
+                    adminChip.onclick = () => window.location.href = '/?admin=true';
+                    mobileSubsRow.appendChild(adminChip);
+                }
+                if (subs.length > 0) {
+                    subs.forEach(s => {
+                        let item = document.createElement('div');
+                        item.className = 'mobile-item-chip';
+                        item.innerHTML = `❤️ ${s.name}`;
+                        item.onclick = () => window.location.href = `/?charity_id=${s.id}`;
+                        mobileSubsRow.appendChild(item);
+                    });
+                } else if (!isAdminUser(user)) {
+                    mobileSubsRow.innerHTML += '<span style="font-size:11px; color:#888;">ندارد</span>';
+                }
+            }
+
+            let mobileProvincesRow = document.getElementById('mobileProvincesRow');
+            if (mobileProvincesRow) {
+                mobileProvincesRow.innerHTML = '<span class="mobile-bar-label" style="color: #2563eb;">مناطق:</span>';
+                provincesList.forEach(prov => {
+                    let item = document.createElement('div');
+                    item.className = 'mobile-item-chip province-chip' + (activeProvince === prov ? ' active' : '');
+                    item.innerHTML = `${getLocationPinIcon()} <span>${prov}</span>`;
+                    item.onclick = () => window.location.href = `/?province=${encodeURIComponent(prov)}`;
+                    mobileProvincesRow.appendChild(item);
+                });
+            }
+
+            let uploadSection = document.getElementById('sidebarUploadSection');
+            if (uploadSection) {
+                if (user) {
+                    let html = `<div class="sidebar-item" onclick="window.location.href='/?upload=true'">➕ <span>بارگذاری ویدیو</span></div>`;
+                    if (isAdminUser(user)) {
+                        html += `<div class="sidebar-item admin-link" onclick="window.location.href='/?admin=true'">🛡️ <span>داشبورد ادمین</span></div>`;
+                    }
+                    uploadSection.innerHTML = html;
+                } else {
+                    uploadSection.innerHTML = '';
+                }
+            }
+
+            let provContainer = document.getElementById('sidebarProvinces');
+            if (provContainer) {
+                provContainer.innerHTML = '';
+                provincesList.forEach(prov => {
+                    let item = document.createElement('div');
+                    item.className = 'sidebar-item' + (activeProvince === prov ? ' active' : '');
+                    item.innerHTML = `${getLocationPinIcon()} <span>استان ${prov}</span>`;
+                    item.onclick = () => window.location.href = `/?province=${encodeURIComponent(prov)}`;
+                    provContainer.appendChild(item);
+                });
+            }
+
+            let subsContainer = document.getElementById('sidebarSubscriptions');
+            if (subsContainer) {
+                subsContainer.innerHTML = '';
+                if (subs.length === 0) {
+                    subsContainer.innerHTML = '<div style="font-size: 12px; color: #888; padding: 5px 12px;">هنوز کانالی را دنبال نکرده‌اید</div>';
+                } else {
+                    subs.forEach(s => {
+                        let item = document.createElement('div');
+                        item.className = 'sidebar-item';
+                        item.innerHTML = `❤️ <span>${s.name}</span>`;
+                        item.onclick = () => window.location.href = `/?charity_id=${s.id}`;
+                        subsContainer.appendChild(item);
+                    });
+                }
+            }
+        }
+
+        async function fetchProjectsSafe() {
+            try {
+                let res = await fetch('/api/projects');
+                let data = await res.json();
+                if (Array.isArray(data)) {
+                    return sortProjectsByLikes(data);
+                }
+            } catch (e) {
+                console.warn('Error fetching projects');
+            }
+            return [];
+        }
+
+        function performSearch() {
+            let query = document.getElementById('searchInput').value.trim();
+            if (query) {
+                window.location.href = `/?search=${encodeURIComponent(query)}`;
+            }
+        }
+
+        document.getElementById('searchInput')?.addEventListener('keypress', function (e) {
+            if (e.key === 'Enter') {
+                performSearch();
+            }
+        });
+
+        function filterByTag(tag) {
+            if (tag === 'همه') {
+                window.location.href = '/';
+            } else {
+                window.location.href = `/?search=${encodeURIComponent(tag)}`;
+            }
+        }
+
+        function updateActiveTag(searchQuery) {
+            document.querySelectorAll('.tag-chip').forEach(btn => {
+                if (btn.getAttribute('data-tag') === searchQuery || (searchQuery === null && btn.getAttribute('data-tag') === 'همه')) {
+                    btn.classList.add('active');
+                } else {
+                    btn.classList.remove('active');
+                }
+            });
+            if (searchQuery) {
+                let searchInput = document.getElementById('searchInput');
+                if (searchInput) searchInput.value = searchQuery;
+            }
+        }
+
+        function loadUploadPage() {
+            renderSidebar();
+            let container = getMainContentContainer();
+            let user = getLoggedInUser();
+
+            if (!user) {
+                container.innerHTML = `
+                    <div class="upload-container" style="text-align:center;">
+                        <div class="section-title">بارگذاری ویدیو</div>
+                        <p style="color:#555; margin-bottom:20px;">برای بارگذاری ویدیو، لطفاً ابتدا وارد حساب کاربری حقیقی یا حقوقی خود شوید.</p>
+                        <button class="btn-primary" onclick="openLoginModal()">ورود به حساب کاربری</button>
+                    </div>
+                `;
+                return;
+            }
+
+            const uploaderLabel = user.type === 'real' ? 'کاربر حقیقی' : 'کاربر حقوقی';
+
+            container.innerHTML = `
+                <div class="upload-container">
+                    <div class="section-title">بارگذاری ویدیو جدید</div>
+                    <div class="helper-hint">
+                        شما با حساب <strong>${user.name}</strong> (${uploaderLabel}) در حال بارگذاری هستید. روایت هر ویدیو را روی یک فرد یا پروژه مشخص متمرکز کنید، از کلی‌گویی غیرضروری پرهیز کنید و گزارش شفاف ارائه دهید (فقط فایل‌های ویدیویی، حداکثر ۱۰ دقیقه).
+                    </div>
+                    <div class="form-group"><label>عنوان ویدیو</label><input type="text" id="upTitle" placeholder="عنوان روایت فرد، پروژه یا گزارش شفاف..."></div>
+                    <div class="form-group"><label>استان</label><input type="text" id="upProvince" placeholder="مثلا تهران"></div>
+                    <div class="form-group"><label>شهر / منطقه</label><input type="text" id="upDistrict" placeholder="مثلا تجریش"></div>
+                    <div class="form-group"><label>توضیحات کامل و شفاف</label><textarea id="upDesc" rows="4" placeholder="شرح مشخص فرد یا پروژه، جزئیات موقعیت و گزارش مستمر..."></textarea></div>
+                    <div class="form-group">
+                        <label>انتخاب ویدیو (فقط ویدیو، حداکثر ۱۰ دقیقه)</label>
+                        <input type="file" id="upFile" accept="video/*">
+                    </div>
+                    <button id="submitNewProjectBtn" class="btn-primary" style="width:100%; margin-top:10px;" onclick="submitNewProject()">انتشار و ثبت در دیتابیس</button>
+                </div>
+            `;
+        }
+
+        function checkVideoDuration(file) {
+            return new Promise((resolve) => {
+                if (!file || !file.type.startsWith('video/')) {
+                    return resolve(true);
+                }
+                let video = document.createElement('video');
+                video.preload = 'metadata';
+                video.onloadedmetadata = function() {
+                    window.URL.revokeObjectURL(video.src);
+                    if (video.duration > 600) {
+                        resolve(false);
+                    } else {
+                        resolve(true);
+                    }
+                };
+                video.onerror = function() {
+                    resolve(true);
+                };
+                video.src = URL.createObjectURL(file);
+            });
+        }
+
+        async function submitNewProject() {
+            let user = getLoggedInUser();
+            if (!user) {
+                alert('لطفاً ابتدا وارد حساب کاربری خود شوید.');
+                openLoginModal();
+                return;
+            }
+
+            let title = document.getElementById('upTitle').value.trim();
+            let province = document.getElementById('upProvince').value.trim();
+            let district = document.getElementById('upDistrict').value.trim();
+            let description = document.getElementById('upDesc').value.trim();
+            let fileInput = document.getElementById('upFile').files[0];
+            let submitBtn = document.getElementById('submitNewProjectBtn');
+
+            if (!title || !province) {
+                alert('لطفاً عنوان و استان را وارد کنید.');
+                return;
+            }
+
+            if (!fileInput) {
+                alert('لطفاً یک فایل ویدیویی انتخاب کنید.');
+                return;
+            }
+
+            if (!fileInput.type.startsWith('video/')) {
+                alert('فقط آپلود فایل ویدیویی مجاز است؛ لطفاً یک ویدیو انتخاب کنید.');
+                return;
+            }
+
+            if (submitBtn) submitBtn.disabled = true;
+            showUploadLoading(
+                'در حال آپلود ویدیو...',
+                'لطفاً صبر کنید؛ تا پایان بارگذاری صفحه را نبندید.'
+            );
+
+            try {
+                let isValidDuration = await checkVideoDuration(fileInput);
+                if (!isValidDuration) {
+                    hideUploadLoading();
+                    if (submitBtn) submitBtn.disabled = false;
+                    alert('حداکثر مدت زمان مجاز برای آپلود ویدیو ۱۰ دقیقه می‌باشد.');
+                    return;
+                }
+
+                let formData = new FormData();
+                formData.append('title', title);
+                formData.append('charity_name', user.name);
+                formData.append('charity_id', user.id);
+                formData.append('user_type', user.type || 'real');
+                formData.append('province', province);
+                formData.append('district', district || 'مرکزی');
+                formData.append('description', description);
+                formData.append('media_file', fileInput);
+
+                let res = await fetch('/api/projects', {
+                    method: 'POST',
+                    body: formData
+                });
+                let data = await res.json();
+                hideUploadLoading();
+                if (submitBtn) submitBtn.disabled = false;
+
+                if (data.success) {
+                    alert('ویدیو شما با موفقیت آپلود شد!');
+                    window.location.href = `/?v=${data.project.id}`;
+                } else {
+                    alert(data.error || 'خطا در ثبت اطلاعات.');
+                }
+            } catch (err) {
+                hideUploadLoading();
+                if (submitBtn) submitBtn.disabled = false;
+                console.error(err);
+                alert('خطا در ارتباط با سرور.');
+            }
+        }
+
+        async function loadEditPage(projectId) {
+            renderSidebar();
+            let container = getMainContentContainer();
+            let projects = await fetchProjectsSafe();
+            let project = projects.find(p => p.id == projectId);
+            
+            let user = getLoggedInUser();
+            if (!project || !user || (project.charity_id != user.id && !isAdminUser(user))) {
+                container.innerHTML = '<p style="padding:40px; text-align:center; color:red;">شما اجازه ویرایش این پروژه را ندارید.</p>';
+                return;
+            }
+
+            container.innerHTML = `
+                <div class="upload-container">
+                    <div class="section-title">ویرایش ویدیو (پروژه #${project.id})</div>
+                    <div class="helper-hint">
+                        ویدیوی قبلی بارگذاری‌شده ذخیره شده است و در صورت عدم انتخاب ویدیوی جدید، همان ویدیو به کار می‌رود و بدون تغییر باقی می‌ماند.
+                    </div>
+                    <div class="form-group"><label>عنوان ویدیو</label><input type="text" id="editTitle" value="${project.title || ''}"></div>
+                    <div class="form-group"><label>استان</label><input type="text" id="editProvince" value="${project.province || ''}"></div>
+                    <div class="form-group"><label>شهر / منطقه</label><input type="text" id="editDistrict" value="${project.district || ''}"></div>
+                    <div class="form-group"><label>توضیحات کامل</label><textarea id="editDesc" rows="4">${project.description || ''}</textarea></div>
+                    <div class="form-group">
+                        <label>انتخاب ویدیوی جدید در صورت نیاز به جایگزینی (فقط ویدیو، حداکثر ۱۰ دقیقه)</label>
+                        <input type="file" id="editFile" accept="video/*">
+                    </div>
+                    <div class="edit-actions-row">
+                        <button id="submitEditProjectBtn" class="btn-primary" onclick="submitEditProject(${project.id})">ذخیره تغییرات</button>
+                        <button id="deleteProjectBtn" type="button" class="btn-danger" onclick="deleteProject(${project.id})">🗑️ حذف ویدیو</button>
+                    </div>
+                </div>
+            `;
+        }
+
+        async function deleteProject(projectId, redirectAfter = true) {
+            let user = getLoggedInUser();
+            if (!user) {
+                alert('لطفاً ابتدا وارد حساب کاربری خود شوید.');
+                openLoginModal();
+                return false;
+            }
+
+            const confirmed = confirm('آیا از حذف کامل این ویدیو مطمئن هستید؟ این عمل قابل بازگشت نیست.');
+            if (!confirmed) return false;
+
+            let deleteBtn = document.getElementById('deleteProjectBtn');
+            let saveBtn = document.getElementById('submitEditProjectBtn');
+            if (deleteBtn) deleteBtn.disabled = true;
+            if (saveBtn) saveBtn.disabled = true;
+
+            showUploadLoading(
+                'در حال حذف ویدیو...',
+                'لطفاً صبر کنید تا حذف از سامانه انجام شود.'
+            );
+
+            try {
+                const headers = { 'Content-Type': 'application/json' };
+                if (user.admin_token) {
+                    headers['Authorization'] = `Bearer ${user.admin_token}`;
+                }
+
+                let res = await fetch(`/api/projects/${projectId}`, {
+                    method: 'DELETE',
+                    headers,
+                    body: JSON.stringify({ charity_id: user.id })
+                });
+                let data = await res.json();
+                hideUploadLoading();
+
+                if (data.success) {
+                    alert('ویدیو با موفقیت حذف شد.');
+                    if (redirectAfter) {
+                        window.location.href = '/';
+                    }
+                    return true;
+                } else {
+                    if (deleteBtn) deleteBtn.disabled = false;
+                    if (saveBtn) saveBtn.disabled = false;
+                    alert(data.error || 'خطا در حذف ویدیو.');
+                    return false;
+                }
+            } catch (err) {
+                hideUploadLoading();
+                if (deleteBtn) deleteBtn.disabled = false;
+                if (saveBtn) saveBtn.disabled = false;
+                console.error(err);
+                alert('خطا در ارتباط با سرور.');
+                return false;
+            }
+        }
+
+        async function submitEditProject(projectId) {
+            let title = document.getElementById('editTitle').value.trim();
+            let province = document.getElementById('editProvince').value.trim();
+            let district = document.getElementById('editDistrict').value.trim();
+            let description = document.getElementById('editDesc').value.trim();
+            let fileInput = document.getElementById('editFile').files[0];
+            let user = getLoggedInUser();
+            let submitBtn = document.getElementById('submitEditProjectBtn');
+            let deleteBtn = document.getElementById('deleteProjectBtn');
+
+            if (!title || !province) {
+                alert('لطفاً عنوان و استان را وارد کنید.');
+                return;
+            }
+
+            if (fileInput && !fileInput.type.startsWith('video/')) {
+                alert('فقط انتخاب فایل ویدیویی مجاز است.');
+                return;
+            }
+
+            if (submitBtn) submitBtn.disabled = true;
+            if (deleteBtn) deleteBtn.disabled = true;
+            showUploadLoading(
+                fileInput ? 'در حال بارگذاری و جایگزینی ویدیو...' : 'در حال ذخیره تغییرات...',
+                'لطفاً صبر کنید؛ تا پایان عملیات صفحه را نبندید.'
+            );
+
+            try {
+                if (fileInput && fileInput.type.startsWith('video/')) {
+                    let isValidDuration = await checkVideoDuration(fileInput);
+                    if (!isValidDuration) {
+                        hideUploadLoading();
+                        if (submitBtn) submitBtn.disabled = false;
+                        if (deleteBtn) deleteBtn.disabled = false;
+                        alert('حداکثر مدت زمان مجاز برای آپلود ویدیو ۱۰ دقیقه می‌باشد.');
+                        return;
+                    }
+                }
+
+                let formData = new FormData();
+                formData.append('title', title);
+                formData.append('province', province);
+                formData.append('district', district || 'مرکزی');
+                formData.append('description', description);
+                formData.append('charity_id', user ? user.id : '');
+                if (fileInput) {
+                    formData.append('media_file', fileInput);
+                }
+
+                let res = await fetch(`/api/projects/${projectId}`, {
+                    method: 'PUT',
+                    body: formData
+                });
+                let data = await res.json();
+                hideUploadLoading();
+                if (submitBtn) submitBtn.disabled = false;
+                if (deleteBtn) deleteBtn.disabled = false;
+
+                if (data.success) {
+                    alert('تغییرات با موفقیت ذخیره شد!');
+                    window.location.href = `/?v=${projectId}`;
+                } else {
+                    alert(data.error || 'خطا در ذخیره تغییرات.');
+                }
+            } catch (err) {
+                hideUploadLoading();
+                if (submitBtn) submitBtn.disabled = false;
+                if (deleteBtn) deleteBtn.disabled = false;
+                console.error(err);
+                alert('خطا در ارتباط با سرور.');
+            }
+        }
+
+        // ==================== ADMIN DASHBOARD ====================
+
+        async function loadAdminDashboard() {
+            renderSidebar();
+            let container = getMainContentContainer();
+            let user = getLoggedInUser();
+
+            if (!user || !isAdminUser(user)) {
+                const emailMatch = user && String(user.email || '').trim().toLowerCase() === ADMIN_EMAIL;
+                const msg = emailMatch
+                    ? 'نشست ادمین شما فاقد توکن امنیتی است. لطفاً یک بار خارج شده و دوباره با ایمیل ادمین وارد شوید.'
+                    : `لطفاً با حساب ادمین (${ADMIN_EMAIL}) وارد شوید تا داشبورد مدیریت فعال شود.`;
+                container.innerHTML = `
+                    <div class="upload-container" style="text-align:center;">
+                        <div class="section-title">دسترسی محدود به ادمین</div>
+                        <p style="color:#555; margin-bottom:20px;">${msg}</p>
+                        <button class="btn-primary" onclick="openLoginModal()">ورود با حساب ادمین</button>
+                    </div>
+                `;
+                return;
+            }
+
+            container.innerHTML = `<p>در حال بارگذاری اطلاعات داشبورد ادمین...</p>`;
+
+            try {
+                const res = await fetch('/api/admin/overview', {
+                    headers: {
+                        'Authorization': `Bearer ${user.admin_token}`
+                    }
+                });
+                const data = await res.json();
+
+                if (!data.success) {
+                    container.innerHTML = `<p style="color:#b91c1c; padding:20px;">${data.error || 'خطا در دریافت اطلاعات داشبورد ادمین. لطفاً یک بار خروج و مجدداً ورود کنید.'}</p>`;
+                    return;
+                }
+
+                adminCache = data;
+                renderAdminDashboardUI();
+            } catch (err) {
+                console.error(err);
+                container.innerHTML = `<p style="color:#b91c1c; padding:20px;">خطا در ارتباط با سرور.</p>`;
+            }
+        }
+
+        function switchAdminTab(tabName) {
+            currentAdminTab = tabName;
+            renderAdminDashboardUI();
+        }
+
+        function renderAdminDashboardUI() {
+            if (!adminCache) return;
+            const container = getMainContentContainer();
+            const { stats, users, projects, comments, reports = [] } = adminCache;
+
+            container.innerHTML = `
+                <div class="channel-header">
+                    <div>
+                        <h2>🛡️ داشبورد مدیریت مهرنما</h2>
+                        <p>مدیریت متمرکز ویدیوها، کاربران حقیقی و حقوقی، نظرات و آمار سامانه</p>
+                    </div>
+                    <button class="btn-outline" onclick="loadAdminDashboard()">🔄 بروزرسانی اطلاعات</button>
+                </div>
+
+                <div class="admin-stats-grid">
+                    <div class="admin-stat-card">
+                        <div class="admin-stat-label">کل کاربران ثبت‌شده</div>
+                        <div class="admin-stat-value">${stats.total_users}</div>
+                        <div class="admin-stat-sub">حقیقی: ${stats.real_users} | حقوقی: ${stats.legal_users}</div>
+                    </div>
+                    <div class="admin-stat-card">
+                        <div class="admin-stat-label">کل ویدیوهای منتشرشده</div>
+                        <div class="admin-stat-value">${stats.total_projects}</div>
+                        <div class="admin-stat-sub">فعال در سامانه</div>
+                    </div>
+                    <div class="admin-stat-card">
+                        <div class="admin-stat-label">مجموع بازدیدها</div>
+                        <div class="admin-stat-value">${stats.total_views}</div>
+                        <div class="admin-stat-sub">در کل ویدیوها</div>
+                    </div>
+                    <div class="admin-stat-card">
+                        <div class="admin-stat-label">مجموع پسندیدن‌ها و نظرات</div>
+                        <div class="admin-stat-value">❤️ ${stats.total_likes}</div>
+                        <div class="admin-stat-sub">تعداد نظرات: ${stats.total_comments}</div>
+                    </div>
+                </div>
+
+                <div class="admin-tabs">
+                    <button class="admin-tab-btn ${currentAdminTab === 'projects' ? 'active' : ''}" onclick="switchAdminTab('projects')">🎬 مدیریت ویدیوها (${projects.length})</button>
+                    <button class="admin-tab-btn ${currentAdminTab === 'users' ? 'active' : ''}" onclick="switchAdminTab('users')">👥 مدیریت کاربران (${users.length})</button>
+                    <button class="admin-tab-btn ${currentAdminTab === 'comments' ? 'active' : ''}" onclick="switchAdminTab('comments')">💬 مدیریت نظرات (${comments.length})</button>
+                    <button class="admin-tab-btn ${currentAdminTab === 'reports' ? 'active' : ''}" onclick="switchAdminTab('reports')">🚩 گزارش‌ها (${reports.length})</button>
+                </div>
+
+                <div class="admin-panel" id="adminPanelContent"></div>
+            `;
+
+            renderAdminTabContent();
+        }
+
+        function renderAdminTabContent(filterText = '') {
+            const panel = document.getElementById('adminPanelContent');
+            if (!panel || !adminCache) return;
+            const q = String(filterText || '').trim().toLowerCase();
+
+            if (currentAdminTab === 'projects') {
+                const filtered = adminCache.projects.filter(p =>
+                    !q ||
+                    (p.title && p.title.toLowerCase().includes(q)) ||
+                    (p.charity_name && p.charity_name.toLowerCase().includes(q)) ||
+                    (p.province && p.province.toLowerCase().includes(q))
+                );
+
+                panel.innerHTML = `
+                    <div class="admin-toolbar">
+                        <strong>فهرست ویدیوهای سامانه</strong>
+                        <input type="text" class="admin-search-input" placeholder="جستجو در عنوان، ناشر یا استان..." value="${filterText}" oninput="renderAdminTabContent(this.value)">
+                    </div>
+                    <table class="admin-table">
+                        <thead>
+                            <tr>
+                                <th>شناسه</th>
+                                <th>عنوان ویدیو</th>
+                                <th>منتشرکننده</th>
+                                <th>نوع حساب</th>
+                                <th>موقعیت</th>
+                                <th>بازدید / لایک</th>
+                                <th>تاریخ ثبت</th>
+                                <th>عملیات</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${filtered.map(p => `
+                                <tr>
+                                    <td>#${p.id}</td>
+                                    <td><strong>${p.title || '-'}</strong></td>
+                                    <td>${p.charity_name || '-'}</td>
+                                    <td>${getUploaderBadge(p.uploader_type)}</td>
+                                    <td>${p.province || '-'} (${p.district || '-'})</td>
+                                    <td>👁️ ${p.views || 0} | ❤️ ${p.likes || 0}</td>
+                                    <td>${formatJalaliDate(p.created_at) || '-'}</td>
+                                    <td>
+                                        <div class="admin-action-group">
+                                            <button class="btn-mini btn-mini-view" onclick="window.location.href='/?v=${p.id}'">مشاهده</button>
+                                            <button class="btn-mini btn-mini-edit" onclick="window.location.href='/?edit=${p.id}'">ویرایش</button>
+                                            <button class="btn-mini btn-mini-del" onclick="adminDeleteProject(${p.id})">حذف</button>
+                                        </div>
+                                    </td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                `;
+            } else if (currentAdminTab === 'users') {
+                const filtered = adminCache.users.filter(u =>
+                    !q ||
+                    (u.name && u.name.toLowerCase().includes(q)) ||
+                    (u.email && u.email.toLowerCase().includes(q)) ||
+                    (u.phone && u.phone.toLowerCase().includes(q)) ||
+                    (u.manager_phone && u.manager_phone.toLowerCase().includes(q))
+                );
+
+                panel.innerHTML = `
+                    <div class="admin-toolbar">
+                        <strong>فهرست کاربران حقیقی و حقوقی</strong>
+                        <input type="text" class="admin-search-input" placeholder="جستجو در نام، ایمیل یا شماره همراه..." value="${filterText}" oninput="renderAdminTabContent(this.value)">
+                    </div>
+                    <table class="admin-table">
+                        <thead>
+                            <tr>
+                                <th>شناسه</th>
+                                <th>نام حساب</th>
+                                <th>نوع</th>
+                                <th>ایمیل</th>
+                                <th>شماره همراه / مدیر</th>
+                                <th>کد ملی / مدیر</th>
+                                <th>موقعیت</th>
+                                <th>عملیات</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${filtered.map(u => {
+                                const isSelfAdmin = String(u.email || '').trim().toLowerCase() === ADMIN_EMAIL;
+                                const phoneDisplay = u.user_type === 'real' ? (u.phone || '-') : (u.manager_phone || '-');
+                                const nidDisplay = u.user_type === 'real' ? (u.national_id || '-') : (u.manager_national_id || '-');
+                                return `
+                                    <tr>
+                                        <td>#${u.id}</td>
+                                        <td><strong>${u.name || '-'}</strong></td>
+                                        <td>${getUploaderBadge(u.user_type)}</td>
+                                        <td dir="ltr">${u.email || '-'}</td>
+                                        <td dir="ltr">${phoneDisplay}</td>
+                                        <td dir="ltr">${nidDisplay}</td>
+                                        <td>${u.province || '-'}</td>
+                                        <td>
+                                            <div class="admin-action-group">
+                                                <button class="btn-mini btn-mini-view" onclick="window.location.href='/?charity_id=${u.id}'">کانال</button>
+                                                ${isSelfAdmin
+                                                    ? `<span style="font-size:11px; color:#059669; font-weight:bold;">ادمین اصلی</span>`
+                                                    : `<button class="btn-mini btn-mini-del" onclick="adminDeleteUser(${u.id}, '${(u.name || '').replace(/'/g, "\'")}')">حذف کاربر</button>`
+                                                }
+                                            </div>
+                                        </td>
+                                    </tr>
+                                `;
+                            }).join('')}
+                        </tbody>
+                    </table>
+                `;
+            } else if (currentAdminTab === 'comments') {
+                const filtered = adminCache.comments.filter(c =>
+                    !q ||
+                    (c.user_name && c.user_name.toLowerCase().includes(q)) ||
+                    (c.text && c.text.toLowerCase().includes(q)) ||
+                    (c.video_title && c.video_title.toLowerCase().includes(q))
+                );
+
+                panel.innerHTML = `
+                    <div class="admin-toolbar">
+                        <strong>آخرین نظرات ثبت‌شده</strong>
+                        <input type="text" class="admin-search-input" placeholder="جستجو در متن نظر، کاربر یا عنوان ویدیو..." value="${filterText}" oninput="renderAdminTabContent(this.value)">
+                    </div>
+                    <table class="admin-table">
+                        <thead>
+                            <tr>
+                                <th>شناسه</th>
+                                <th>کاربر</th>
+                                <th>متن نظر</th>
+                                <th>ویدیو</th>
+                                <th>تاریخ</th>
+                                <th>عملیات</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${filtered.map(c => `
+                                <tr>
+                                    <td>#${c.id}</td>
+                                    <td><strong>${c.user_name || '-'}</strong></td>
+                                    <td>${c.text || '-'}</td>
+                                    <td>${c.video_title || `#${c.video_id}`}</td>
+                                    <td>${formatJalaliDate(c.created_at) || '-'}</td>
+                                    <td>
+                                        <div class="admin-action-group">
+                                            <button class="btn-mini btn-mini-view" onclick="window.location.href='/?v=${c.video_id}'">ویدیو</button>
+                                            <button class="btn-mini btn-mini-del" onclick="adminDeleteComment(${c.id})">حذف نظر</button>
+                                        </div>
+                                    </td>
+                                </tr>
+                            `).join('')}
+                        </tbody>
+                    </table>
+                `;
+            } else if (currentAdminTab === 'reports') {
+                const reportList = adminCache.reports || [];
+                const filtered = reportList.filter(r =>
+                    !q ||
+                    (r.reason && r.reason.toLowerCase().includes(q)) ||
+                    (r.description && r.description.toLowerCase().includes(q)) ||
+                    (r.reporter_name && r.reporter_name.toLowerCase().includes(q)) ||
+                    (r.video_title && r.video_title.toLowerCase().includes(q)) ||
+                    (r.user_name && r.user_name.toLowerCase().includes(q))
+                );
+
+                panel.innerHTML = `
+                    <div class="admin-toolbar">
+                        <strong>گزارش‌های ثبت‌شده توسط کاربران (ویدیو و حساب کاربری)</strong>
+                        <input type="text" class="admin-search-input" placeholder="جستجو در دلیل، توضیحات یا گزارش‌دهنده..." value="${filterText}" oninput="renderAdminTabContent(this.value)">
+                    </div>
+                    <table class="admin-table">
+                        <thead>
+                            <tr>
+                                <th>شناسه</th>
+                                <th>نوع</th>
+                                <th>مورد گزارش‌شده</th>
+                                <th>دلیل و توضیحات</th>
+                                <th>گزارش‌دهنده</th>
+                                <th>وضعیت</th>
+                                <th>تاریخ</th>
+                                <th>عملیات</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${filtered.length === 0
+                                ? `<tr><td colspan="8" style="text-align:center; color:#6b7280; padding:24px;">گزارشی ثبت نشده است.</td></tr>`
+                                : filtered.map(r => {
+                                    const isVideo = r.target_type === 'video';
+                                    const targetText = isVideo
+                                        ? `🎬 ${r.video_title || `ویدیو #${r.target_id}`}`
+                                        : `👤 ${r.user_name || `کاربر #${r.target_id}`}`;
+                                    const viewUrl = isVideo ? `/?v=${r.target_id}` : `/?charity_id=${r.target_id}`;
+                                    return `
+                                        <tr>
+                                            <td>#${r.id}</td>
+                                            <td>${isVideo ? 'ویدیو' : 'کاربر'}</td>
+                                            <td><strong>${targetText}</strong></td>
+                                            <td>
+                                                <div><strong>${r.reason || '-'}</strong></div>
+                                                ${r.description ? `<div style="font-size:12px; color:#555; margin-top:3px;">${r.description}</div>` : ''}
+                                            </td>
+                                            <td>${r.reporter_name || 'کاربر مهمان'}</td>
+                                            <td>${getReportStatusBadge(r.status)}</td>
+                                            <td>${formatJalaliDate(r.created_at) || '-'}</td>
+                                            <td>
+                                                <div class="admin-action-group">
+                                                    <button class="btn-mini btn-mini-view" onclick="window.location.href='${viewUrl}'">مشاهده</button>
+                                                    <button class="btn-mini btn-mini-edit" onclick="adminUpdateReportStatus(${r.id}, 'reviewed')">بررسی شد</button>
+                                                    <button class="btn-mini btn-mini-del" onclick="adminDeleteReport(${r.id})">حذف گزارش</button>
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    `;
+                                }).join('')
+                            }
+                        </tbody>
+                    </table>
+                `;
+            }
+        }
+
+        async function adminUpdateReportStatus(reportId, status) {
+            const user = getLoggedInUser();
+            if (!user || !user.admin_token) return;
+            try {
+                const res = await fetch(`/api/admin/reports/${reportId}`, {
+                    method: 'PATCH',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': `Bearer ${user.admin_token}`
+                    },
+                    body: JSON.stringify({ status })
+                });
+                const data = await res.json();
+                if (data.success) {
+                    loadAdminDashboard();
+                } else {
+                    alert(data.error || 'خطا در به‌روزرسانی وضعیت گزارش.');
+                }
+            } catch (err) {
+                console.error(err);
+                alert('خطا در ارتباط با سرور.');
+            }
+        }
+
+        async function adminDeleteReport(reportId) {
+            const user = getLoggedInUser();
+            if (!user || !user.admin_token) return;
+            if (!confirm('آیا از حذف این گزارش مطمئن هستید؟')) return;
+            try {
+                const res = await fetch(`/api/admin/reports/${reportId}`, {
+                    method: 'DELETE',
+                    headers: {
+                        'Authorization': `Bearer ${user.admin_token}`
+                    }
+                });
+                const data = await res.json();
+                if (data.success) {
+                    loadAdminDashboard();
+                } else {
+                    alert(data.error || 'خطا در حذف گزارش.');
+                }
+            } catch (err) {
+                console.error(err);
+                alert('خطا در ارتباط با سرور.');
+            }
+        }
+
+        async function adminDeleteProject(projectId) {
+            const ok = await deleteProject(projectId, false);
+            if (ok) {
+                loadAdminDashboard();
+            }
+        }
+
+        async function adminDeleteUser(userId, userName) {
+            const user = getLoggedInUser();
+            if (!user || !user.admin_token) return;
+            if (!confirm(`آیا از حذف حساب کاربری «${userName}» مطمئن هستید؟`)) return;
+
+            try {
+                const res = await fetch(`/api/admin/users/${userId}`, {
+                    method: 'DELETE',
+                    headers: {
+                        'Authorization': `Bearer ${user.admin_token}`
+                    }
+                });
+                const data = await res.json();
+                if (data.success) {
+                    alert('کاربر با موفقیت حذف شد.');
+                    loadAdminDashboard();
+                } else {
+                    alert(data.error || 'خطا در حذف کاربر.');
+                }
+            } catch (err) {
+                console.error(err);
+                alert('خطا در ارتباط با سرور.');
+            }
+        }
+
+        async function adminDeleteComment(commentId) {
+            const user = getLoggedInUser();
+            if (!user || !user.admin_token) return;
+            if (!confirm('آیا از حذف این نظر مطمئن هستید؟')) return;
+
+            try {
+                const res = await fetch(`/api/admin/comments/${commentId}`, {
+                    method: 'DELETE',
+                    headers: {
+                        'Authorization': `Bearer ${user.admin_token}`
+                    }
+                });
+                const data = await res.json();
+                if (data.success) {
+                    alert('نظر با موفقیت حذف شد.');
+                    loadAdminDashboard();
+                } else {
+                    alert(data.error || 'خطا در حذف نظر.');
+                }
+            } catch (err) {
+                console.error(err);
+                alert('خطا در ارتباط با سرور.');
+            }
+        }
+
+        // ==================== PUBLIC PAGES ====================
+
+        async function loadHome(searchQuery = null) {
+            renderSidebar();
+            updateActiveTag(searchQuery);
+            let container = getMainContentContainer();
+            let titleText = searchQuery ? `نتایج جستجو برای: "${searchQuery}"` : 'آخرین ویدیوها';
+
+            container.innerHTML = `
+                <div class="section-title">${titleText}</div>
+                <div class="video-grid" id="top-videos"><p>در حال بارگذاری...</p></div>
+            `;
+
+            let projects = await fetchProjectsSafe();
+            if (searchQuery) {
+                let q = searchQuery.toLowerCase();
+                projects = projects.filter(p => 
+                    (p.title && p.title.toLowerCase().includes(q)) || 
+                    (p.description && p.description.toLowerCase().includes(q)) || 
+                    (p.charity_name && p.charity_name.toLowerCase().includes(q)) || 
+                    (p.province && p.province.toLowerCase().includes(q)) ||
+                    (p.district && p.district.toLowerCase().includes(q))
+                );
+            }
+            projects = sortProjectsByLikes(projects);
+
+            let topVc = document.getElementById('top-videos');
+            topVc.innerHTML = '';
+
+            if (projects.length === 0) {
+                topVc.innerHTML = '<p style="grid-column: 1/-1; text-align:center; color:#666; padding: 40px;">هیچ موردی با این مشخصات یافت نشد.</p>';
+                return;
+            }
+
+            projects.forEach(p => {
+                const jalaliText = formatJalaliDate(p.created_at);
+                let card = document.createElement('div');
+                card.className = 'video-card';
+                card.onclick = () => window.location.href = `/?v=${p.id}`;
+                card.innerHTML = `
+                    <div class="media-box">${renderMediaElement(p.file_path, p.title, false)}</div>
+                    <div class="video-info">
+                        <div class="video-title">${p.title}</div>
+                        <div class="channel-row-inline">
+                            <span class="channel-link" onclick="event.stopPropagation(); window.location.href='/?charity_id=${p.charity_id}'">${p.charity_name || 'کاربر مهرنما'}</span>
+                            ${getUploaderBadge(p.uploader_type)}
+                        </div>
+                        <div class="video-meta">
+                            <span>👁️ ${p.views || 0} بازدید</span> • <span>❤️ ${p.likes || 0}</span>
+                            <span>${getLocationPinIcon()} ${p.province}</span>
+                            ${jalaliText ? `<span>🗓️ ${jalaliText}</span>` : ''}
+                        </div>
+                        <div class="video-desc">${p.description}</div>
+                    </div>
+                `;
+                topVc.appendChild(card);
+            });
+        }
+
+        async function loadProvincePage(provinceName, districtName = null) {
+            renderSidebar(provinceName);
+            let container = getMainContentContainer();
+            let titleText = districtName ? `استان ${provinceName} - شهرستان/منطقه: ${districtName}` : `استان: ${provinceName}`;
+            
+            container.innerHTML = `
+                <div class="channel-header">
+                    <div>
+                        <h2>${titleText}</h2>
+                        <p>نمایش ویدیوها و مستندات ثبت‌شده توسط کاربران حقیقی و حقوقی</p>
+                    </div>
+                </div>
+
+                <div style="background: white; padding: 20px; border-radius: 12px; margin-bottom: 30px; box-shadow: 0 1px 3px rgba(0,0,0,0.1);">
+                    <div class="section-title" style="font-size: 16px; margin-bottom: 10px;">شهرستان‌ها و مناطق استان ${provinceName}</div>
+                    <div class="district-map-box" id="districtMapBox"></div>
+                </div>
+
+                <div class="section-title">ویدیوهای این منطقه</div>
+                <div class="video-grid" id="province-videos"></div>
+            `;
+
+            let projects = await fetchProjectsSafe();
+            let provinceProjects = projects.filter(p => (p.province && p.province.includes(provinceName)) || (p.description && p.description.includes(provinceName)));
+            let filtered = districtName ? provinceProjects.filter(p => (p.district && p.district.includes(districtName)) || (p.description && p.description.includes(districtName))) : provinceProjects;
+            if (filtered.length === 0) filtered = provinceProjects;
+            filtered = sortProjectsByLikes(filtered);
+
+            let districts = [...new Set(provinceProjects.map(p => p.district).filter(Boolean))];
+            if (districts.length === 0) districts = ['مرکزی', 'منطقه ۱', 'منطقه ۲', 'حومه'];
+
+            let districtMapBox = document.getElementById('districtMapBox');
+            districts.forEach(dist => {
+                let regionBtn = document.createElement('button');
+                regionBtn.className = 'district-region-btn';
+                regionBtn.innerHTML = `${getLocationPinIcon()} <span>شهرستان/منطقه ${dist}</span>`;
+                regionBtn.onclick = () => window.location.href = `/?province=${encodeURIComponent(provinceName)}&district=${encodeURIComponent(dist)}`;
+                districtMapBox.appendChild(regionBtn);
+            });
+
+            let vc = document.getElementById('province-videos');
+            vc.innerHTML = '';
+            filtered.forEach(p => {
+                const jalaliText = formatJalaliDate(p.created_at);
+                let card = document.createElement('div');
+                card.className = 'video-card';
+                card.onclick = () => window.location.href = `/?v=${p.id}`;
+                card.innerHTML = `
+                    <div class="media-box">${renderMediaElement(p.file_path, p.title, false)}</div>
+                    <div class="video-info">
+                        <div class="video-title">${p.title}</div>
+                        <div class="channel-row-inline">
+                            <span class="channel-link" onclick="event.stopPropagation(); window.location.href='/?charity_id=${p.charity_id}'">${p.charity_name}</span>
+                            ${getUploaderBadge(p.uploader_type)}
+                        </div>
+                        <div class="video-meta">
+                            <span>👁️ ${p.views || 0} بازدید</span> • <span>❤️ ${p.likes || 0}</span>
+                            <span>${getLocationPinIcon()} ${p.province}</span>
+                            ${jalaliText ? `<span>🗓️ ${jalaliText}</span>` : ''}
+                        </div>
+                        <div class="video-desc">${p.description}</div>
+                    </div>
+                `;
+                vc.appendChild(card);
+            });
+        }
+
+        async function loadChannelPage(charityId) {
+            renderSidebar();
+            let container = getMainContentContainer();
+            let projects = await fetchProjectsSafe();
+            let channelProjects = projects.filter(p => p.charity_id == charityId);
+            let charityName = channelProjects.length > 0 ? channelProjects[0].charity_name : 'صفحه کاربر / موسسه';
+            let uploaderType = channelProjects.length > 0 ? channelProjects[0].uploader_type : 'legal';
+
+            let subs = await getSubscriptions();
+            let isSubscribed = subs.some(s => s.id == charityId);
+
+            container.innerHTML = `
+                <div class="channel-header">
+                    <div>
+                        <h2>${charityName} ${getUploaderBadge(uploaderType)}</h2>
+                        <p>نمایش ویدیوها و مستندات ثبت‌شده توسط این حساب کاربری</p>
+                    </div>
+                    <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+                        <button type="button" class="btn-report" onclick="openReportModal('user', '${charityId}', '${String(charityName).replace(/'/g, "\'")}')">🚩 گزارش کاربر</button>
+                        <button class="${isSubscribed ? 'btn-subscribed' : 'btn-subscribe'}" id="channelSubBtn" onclick="toggleSubscribe('${charityId}', '${charityName}')">
+                            ${isSubscribed ? 'مشترک شده ✓' : 'عضویت (Subscribe)'}
+                        </button>
+                    </div>
+                </div>
+                <div class="section-title">ویدیوهای ثبت‌شده</div>
+                <div class="video-grid" id="channel-videos"></div>
+            `;
+
+            let filtered = sortProjectsByLikes(channelProjects.length > 0 ? channelProjects : projects.slice(0, 3));
+            let vc = document.getElementById('channel-videos');
+            vc.innerHTML = '';
+            filtered.forEach(p => {
+                const jalaliText = formatJalaliDate(p.created_at);
+                let card = document.createElement('div');
+                card.className = 'video-card';
+                card.onclick = () => window.location.href = `/?v=${p.id}`;
+                card.innerHTML = `
+                    <div class="media-box">${renderMediaElement(p.file_path, p.title, false)}</div>
+                    <div class="video-info">
+                        <div class="video-title">${p.title}</div>
+                        <div class="channel-row-inline">
+                            <span class="channel-link">${p.charity_name}</span>
+                            ${getUploaderBadge(p.uploader_type)}
+                        </div>
+                        <div class="video-meta">
+                            <span>👁️ ${p.views || 0} بازدید</span> • <span>❤️ ${p.likes || 0}</span>
+                            <span>${getLocationPinIcon()} ${p.province}</span>
+                            ${jalaliText ? `<span>🗓️ ${jalaliText}</span>` : ''}
+                        </div>
+                        <div class="video-desc">${p.description}</div>
+                    </div>
+                `;
+                vc.appendChild(card);
+            });
+        }
+
+        async function getComments(videoId) {
+            try {
+                let res = await fetch(`/api/comments/${videoId}`);
+                let data = await res.json();
+                return Array.isArray(data) ? data : [];
+            } catch (e) {
+                return [];
+            }
+        }
+
+        async function addComment(videoId) {
+            let user = getLoggedInUser();
+            if (!user) {
+                alert('لطفاً ابتدا وارد سامانه شوید.');
+                openLoginModal();
+                return;
+            }
+            let inputElem = document.getElementById('commentInput');
+            let text = inputElem.value.trim();
+            if (!text) {
+                alert('لطفاً متن نظر را وارد کنید.');
+                return;
+            }
+
+            try {
+                let res = await fetch('/api/comments', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ video_id: videoId, user_name: user.name, text: text })
+                });
+                let data = await res.json();
+                if (data.success) {
+                    inputElem.value = '';
+                    renderComments(videoId);
+                } else {
+                    alert('خطا در ثبت نظر.');
+                }
+            } catch (err) {
+                console.error(err);
+                alert('خطا در ارتباط با سرور.');
+            }
+        }
+
+        async function renderComments(videoId) {
+            let listElem = document.getElementById('commentsList');
+            if (!listElem) return;
+            let comments = await getComments(videoId);
+            listElem.innerHTML = '';
+            if (comments.length === 0) {
+                listElem.innerHTML = '<p style="font-size:13px; color:#888;">هنوز نظری ثبت نشده است.</p>';
+                return;
+            }
+            comments.forEach(c => {
+                let item = document.createElement('div');
+                item.className = 'comment-item';
+                item.innerHTML = `
+                    <div class="comment-user">👤 ${c.user}</div>
+                    <div class="comment-text">${c.text}</div>
+                `;
+                listElem.appendChild(item);
+            });
+        }
+
+        async function incrementViewCount(videoId) {
+            try {
+                let res = await fetch(`/api/projects/${videoId}/view`, { method: 'POST' });
+                let data = await res.json();
+                if (data.success) {
+                    return data.views;
+                }
+            } catch (e) {
+                console.warn('Error incrementing view count');
+            }
+            return null;
+        }
+
+        async function checkIfUserLiked(videoId) {
+            let user = getLoggedInUser();
+            if (!user) return false;
+            try {
+                let res = await fetch(`/api/projects/${videoId}/user-liked?user_id=${user.id}`);
+                let data = await res.json();
+                return data.liked;
+            } catch (e) {
+                return false;
+            }
+        }
+
+        async function submitLike(videoId) {
+            let user = getLoggedInUser();
+            if (!user) {
+                alert('لطفاً برای پسندیدن ابتدا وارد سامانه شوید.');
+                openLoginModal();
+                return;
+            }
+
+            try {
+                let res = await fetch(`/api/projects/${videoId}/like`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ user_id: user.id })
+                });
+                let data = await res.json();
+                if (data.success) {
+                    let likeBtn = document.getElementById('likeBtn');
+                    let likeDisplay = document.getElementById('likeCountDisplay');
+                    
+                    if (likeDisplay) {
+                        likeDisplay.innerText = `❤️ ${data.likes}`;
+                    }
+                    if (likeBtn) {
+                        if (data.liked) {
+                            likeBtn.classList.add('liked');
+                        } else {
+                            likeBtn.classList.remove('liked');
+                        }
+                    }
+                } else {
+                    alert(data.error || 'خطا در ثبت لایک.');
+                }
+            } catch (e) {
+                console.error(e);
+                alert('خطا در ارتباط با سرور.');
+            }
+        }
+
+        async function loadWatchPage(id) {
+            renderSidebar();
+            let container = getMainContentContainer();
+            
+            let updatedViews = await incrementViewCount(id);
+            let userLiked = await checkIfUserLiked(id);
+
+            let projects = await fetchProjectsSafe();
+            let project = projects.find(p => p.id == id) || projects[0];
+            if (!project) {
+                container.innerHTML = '<p style="padding:40px; text-align:center;">ویدیو مورد نظر یافت نشد.</p>';
+                return;
+            }
+
+            if (updatedViews !== null) {
+                project.views = updatedViews;
+            }
+
+            const jalaliText = formatJalaliDate(project.created_at);
+            const hasVideo = isVideoFile(project.file_path);
+            let subs = await getSubscriptions();
+            let isSubscribed = subs.some(s => s.id == project.charity_id);
+            let user = getLoggedInUser();
+            let isOwner = user && (user.id == project.charity_id || isAdminUser(user));
+
+            container.innerHTML = `
+                <div class="watch-layout">
+                    <div class="watch-main">
+                        <div class="watch-media">${renderMediaElement(project.file_path, project.title, true)}</div>
+                        ${hasVideo ? `<div class="ios-sound-tip">🔊 اگر در آیفون صدا پخش نمی‌شود، مطمئن شوید دکمه سایلنت (Silent) کنار گوشی خاموش است و آیکون بلندگو روی ویدیو فعال باشد.</div>` : ''}
+                        <div class="watch-title">${project.title}</div>
+                        <div class="watch-sub-info">
+                            <span id="viewCountDisplay">👁️ ${project.views || 0} بازدید</span>
+                            <span>•</span>
+                            <span>${getLocationPinIcon()} استان ${project.province} (${project.district})</span>
+                            ${jalaliText ? `<span>•</span><span>🗓️ تاریخ بارگذاری: ${jalaliText}</span>` : ''}
+                        </div>
+                        
+                        <div class="watch-channel-row">
+                            <div class="channel-row-inline">
+                                <span class="channel-link" onclick="window.location.href='/?charity_id=${project.charity_id}'" style="font-size: 16px; font-weight: bold;">${project.charity_name}</span>
+                                ${getUploaderBadge(project.uploader_type)}
+                            </div>
+                            <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+                                <button class="btn-like ${userLiked ? 'liked' : ''}" id="likeBtn" onclick="submitLike(${project.id})">
+                                    <span id="likeCountDisplay">❤️ ${project.likes || 0}</span>
+                                </button>
+                                <button type="button" class="btn-report" onclick="openReportModal('video', ${project.id}, '${String(project.title || '').replace(/'/g, "\'")}')">🚩 گزارش ویدیو</button>
+                                ${isOwner ? `<button class="btn-outline" onclick="loadEditPage(${project.id})">✏️ ویرایش یا حذف ویدیو</button>` : ''}
+                                <button class="${isSubscribed ? 'btn-subscribed' : 'btn-subscribe'}" id="subscribeBtn" onclick="toggleSubscribe('${project.charity_id}', '${project.charity_name}')">
+                                    ${isSubscribed ? 'مشترک شده ✓' : 'عضویت (Subscribe)'}
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="watch-desc">${project.description}</div>
+
+                        <div class="comments-section">
+                            <div class="comments-title">نظر شما</div>
+                            <div class="comment-box-row">
+                                <input type="text" id="commentInput" class="comment-input" placeholder="نظر خود را بنویسید...">
+                                <button class="btn-primary" onclick="addComment(${project.id})">ثبت نظر</button>
+                            </div>
+                            <div id="commentsList"></div>
+                        </div>
+                    </div>
+                    <div class="related-sidebar">
+                        <h3>ویدیوهای مرتبط</h3>
+                        <div id="relatedList"></div>
+                    </div>
+                </div>
+            `;
+
+            renderComments(project.id);
+
+            let relatedList = document.getElementById('relatedList');
+            projects.filter(p => p.id != project.id).slice(0, 5).forEach(p => {
+                const relJalali = formatJalaliDate(p.created_at);
+                let card = document.createElement('div');
+                card.className = 'related-card';
+                card.onclick = () => window.location.href = `/?v=${p.id}`;
+                card.innerHTML = `
+                    <div class="related-thumb">${renderMediaElement(p.file_path, p.title, false)}</div>
+                    <div class="related-info">
+                        <div class="related-title">${p.title}</div>
+                        <div class="related-channel" onclick="event.stopPropagation(); window.location.href='/?charity_id=${p.charity_id}'">${p.charity_name}</div>
+                        <div style="font-size:11px; color:#666;">👁️ ${p.views || 0} بازدید • ❤️ ${p.likes || 0}${relJalali ? ` • ${relJalali}` : ''}</div>
+                    </div>
+                `;
+                relatedList.appendChild(card);
+            });
+        }
+
+        window.addEventListener('DOMContentLoaded', () => {
+            updateHeaderUser();
+            initCookieConsent();
+
+            let urlParams = new URLSearchParams(window.location.search);
+            let videoId = urlParams.get('v');
+            let provinceName = urlParams.get('province');
+            let districtName = urlParams.get('district');
+            let charityId = urlParams.get('charity_id');
+            let searchQuery = urlParams.get('search');
+            let uploadPage = urlParams.get('upload');
+            let editPage = urlParams.get('edit');
+            let adminPage = urlParams.get('admin');
+
+            if (adminPage) loadAdminDashboard();
+            else if (uploadPage) loadUploadPage();
+            else if (editPage) loadEditPage(editPage);
+            else if (videoId) loadWatchPage(videoId);
+            else if (charityId) loadChannelPage(charityId);
+            else if (provinceName) loadProvincePage(decodeURIComponent(provinceName), districtName ? decodeURIComponent(districtName) : null);
+            else loadHome(searchQuery ? decodeURIComponent(searchQuery) : null);
+        });
+    </script>
+</body>
+</html>
+```[cite: 6, 9]
