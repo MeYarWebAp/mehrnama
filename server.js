@@ -758,11 +758,10 @@ app.get('/api/admin/overview', requireAdmin, async (req, res, next) => {
             pool.query(`
                 SELECT r.id, r.target_type, r.target_id, r.reason, r.description,
                        r.reporter_id, r.reporter_name, r.status, r.created_at,
-                       p.title AS video_title,
-                       u.name AS user_name
+                       p.title AS video_title
                 FROM reports r
-                LEFT JOIN projects p ON r.target_type = 'video' AND r.target_id = p.id
-                LEFT JOIN users u ON r.target_type = 'user' AND r.target_id = u.id
+                LEFT JOIN projects p ON r.target_id = p.id
+                WHERE r.target_type = 'video'
                 ORDER BY r.id DESC
                 LIMIT 200
             `)
@@ -844,8 +843,8 @@ app.delete('/api/admin/comments/:id', requireAdmin, async (req, res, next) => {
 // ==================== REPORTS API ROUTES ====================
 
 app.post('/api/reports', [
-    body('target_type').isIn(['video', 'user']).withMessage('نوع گزارش باید ویدیو یا کاربر باشد.'),
-    body('target_id').isInt({ min: 1 }).withMessage('شناسه مورد گزارش معتبر نیست.'),
+    body('target_type').equals('video').withMessage('گزارش فقط برای ویدیو مجاز است.'),
+    body('target_id').isInt({ min: 1 }).withMessage('شناسه ویدیو معتبر نیست.'),
     body('reason').trim().notEmpty().withMessage('انتخاب دلیل گزارش الزامی است.')
 ], async (req, res, next) => {
     const errors = validationResult(req);
@@ -855,7 +854,7 @@ app.post('/api/reports', [
 
     try {
         const pool = getPool(req);
-        const targetType = req.body.target_type;
+        const targetType = 'video';
         const targetId = Number(req.body.target_id);
         const reason = String(req.body.reason || '').trim().slice(0, 150);
         const description = String(req.body.description || '').trim().slice(0, 1000);
@@ -872,7 +871,7 @@ app.post('/api/reports', [
             if (dupCheck.rows.length > 0) {
                 return res.status(400).json({
                     success: false,
-                    error: 'شما قبلاً یک گزارش در حال بررسی برای این مورد ثبت کرده‌اید.'
+                    error: 'شما قبلاً یک گزارش در حال بررسی برای این ویدیو ثبت کرده‌اید.'
                 });
             }
         }
@@ -900,11 +899,10 @@ app.get('/api/admin/reports', requireAdmin, async (req, res, next) => {
         const result = await pool.query(`
             SELECT r.id, r.target_type, r.target_id, r.reason, r.description,
                    r.reporter_id, r.reporter_name, r.status, r.created_at,
-                   p.title AS video_title,
-                   u.name AS user_name
+                   p.title AS video_title
             FROM reports r
-            LEFT JOIN projects p ON r.target_type = 'video' AND r.target_id = p.id
-            LEFT JOIN users u ON r.target_type = 'user' AND r.target_id = u.id
+            LEFT JOIN projects p ON r.target_id = p.id
+            WHERE r.target_type = 'video'
             ORDER BY r.id DESC
             LIMIT 200
         `);
