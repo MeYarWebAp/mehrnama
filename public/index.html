@@ -604,7 +604,7 @@
 
     <div class="modal" id="reportModal">
         <div class="modal-content">
-            <h3 style="margin-top:0;" id="reportModalTitle">ثبت گزارش</h3>
+            <h3 style="margin-top:0;" id="reportModalTitle">🚩 گزارش</h3>
             <p style="font-size: 12px; color: #666; margin-top: -6px; margin-bottom: 14px;" id="reportModalTargetLabel"></p>
             <div class="form-group">
                 <label>دلیل گزارش</label>
@@ -718,14 +718,14 @@
 
         function openReportModal(targetType, targetId, targetLabel) {
             pendingReportContext = {
-                target_type: targetType,
+                target_type: 'video',
                 target_id: Number(targetId)
             };
             const titleEl = document.getElementById('reportModalTitle');
             const subEl = document.getElementById('reportModalTargetLabel');
             const descEl = document.getElementById('reportDesc');
             if (titleEl) {
-                titleEl.innerText = targetType === 'video' ? '🚩 گزارش ویدیو' : '🚩 گزارش کاربر / حساب';
+                titleEl.innerText = '🚩 گزارش';
             }
             if (subEl) {
                 subEl.innerText = targetLabel ? `مورد گزارش: ${targetLabel}` : '';
@@ -760,7 +760,7 @@
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
-                        target_type: pendingReportContext.target_type,
+                        target_type: 'video',
                         target_id: pendingReportContext.target_id,
                         reason,
                         description,
@@ -1663,7 +1663,7 @@
                 <div class="channel-header">
                     <div>
                         <h2>🛡️ داشبورد مدیریت مهرنما</h2>
-                        <p>مدیریت متمرکز ویدیوها، کاربران حقیقی و حقوقی، نظرات و آمار سامانه</p>
+                        <p>مدیریت متمرکز ویدیوها، کاربران حقیقی و حقوقی، نظرات، گزارش‌ها و آمار سامانه</p>
                     </div>
                     <button class="btn-outline" onclick="loadAdminDashboard()">🔄 بروزرسانی اطلاعات</button>
                 </div>
@@ -1863,21 +1863,19 @@
                     (r.reason && r.reason.toLowerCase().includes(q)) ||
                     (r.description && r.description.toLowerCase().includes(q)) ||
                     (r.reporter_name && r.reporter_name.toLowerCase().includes(q)) ||
-                    (r.video_title && r.video_title.toLowerCase().includes(q)) ||
-                    (r.user_name && r.user_name.toLowerCase().includes(q))
+                    (r.video_title && r.video_title.toLowerCase().includes(q))
                 );
 
                 panel.innerHTML = `
                     <div class="admin-toolbar">
-                        <strong>گزارش‌های ثبت‌شده توسط کاربران (ویدیو و حساب کاربری)</strong>
-                        <input type="text" class="admin-search-input" placeholder="جستجو در دلیل، توضیحات یا گزارش‌دهنده..." value="${filterText}" oninput="renderAdminTabContent(this.value)">
+                        <strong>گزارش‌های ثبت‌شده توسط کاربران</strong>
+                        <input type="text" class="admin-search-input" placeholder="جستجو در دلیل، توضیحات، ویدیو یا گزارش‌دهنده..." value="${filterText}" oninput="renderAdminTabContent(this.value)">
                     </div>
                     <table class="admin-table">
                         <thead>
                             <tr>
                                 <th>شناسه</th>
-                                <th>نوع</th>
-                                <th>مورد گزارش‌شده</th>
+                                <th>ویدیو</th>
                                 <th>دلیل و توضیحات</th>
                                 <th>گزارش‌دهنده</th>
                                 <th>وضعیت</th>
@@ -1887,17 +1885,13 @@
                         </thead>
                         <tbody>
                             ${filtered.length === 0
-                                ? `<tr><td colspan="8" style="text-align:center; color:#6b7280; padding:24px;">گزارشی ثبت نشده است.</td></tr>`
+                                ? `<tr><td colspan="7" style="text-align:center; color:#6b7280; padding:24px;">گزارشی ثبت نشده است.</td></tr>`
                                 : filtered.map(r => {
-                                    const isVideo = r.target_type === 'video';
-                                    const targetText = isVideo
-                                        ? `🎬 ${r.video_title || `ویدیو #${r.target_id}`}`
-                                        : `👤 ${r.user_name || `کاربر #${r.target_id}`}`;
-                                    const viewUrl = isVideo ? `/?v=${r.target_id}` : `/?charity_id=${r.target_id}`;
+                                    const targetText = `🎬 ${r.video_title || `ویدیو #${r.target_id}`}`;
+                                    const viewUrl = `/?v=${r.target_id}`;
                                     return `
                                         <tr>
                                             <td>#${r.id}</td>
-                                            <td>${isVideo ? 'ویدیو' : 'کاربر'}</td>
                                             <td><strong>${targetText}</strong></td>
                                             <td>
                                                 <div><strong>${r.reason || '-'}</strong></div>
@@ -2171,7 +2165,6 @@
                         <p>نمایش ویدیوها و مستندات ثبت‌شده توسط این حساب کاربری</p>
                     </div>
                     <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
-                        <button type="button" class="btn-report" onclick="openReportModal('user', '${charityId}', '${String(charityName).replace(/'/g, "'")}')">🚩 گزارش کاربر</button>
                         <button class="${isSubscribed ? 'btn-subscribed' : 'btn-subscribe'}" id="channelSubBtn" onclick="toggleSubscribe('${charityId}', '${charityName}')">
                             ${isSubscribed ? 'مشترک شده ✓' : 'عضویت (Subscribe)'}
                         </button>
@@ -2382,7 +2375,7 @@
                                 <button class="btn-like ${userLiked ? 'liked' : ''}" id="likeBtn" onclick="submitLike(${project.id})">
                                     <span id="likeCountDisplay">❤️ ${project.likes || 0}</span>
                                 </button>
-                                <button type="button" class="btn-report" onclick="openReportModal('video', ${project.id}, '${String(project.title || '').replace(/'/g, "'")}')">🚩 گزارش ویدیو</button>
+                                <button type="button" class="btn-report" onclick="openReportModal('video', ${project.id}, '${String(project.title || '').replace(/'/g, "'")}')">🚩 گزارش</button>
                                 ${isOwner ? `<button class="btn-outline" onclick="loadEditPage(${project.id})">✏️ ویرایش یا حذف ویدیو</button>` : ''}
                                 <button class="${isSubscribed ? 'btn-subscribed' : 'btn-subscribe'}" id="subscribeBtn" onclick="toggleSubscribe('${project.charity_id}', '${project.charity_name}')">
                                     ${isSubscribed ? 'مشترک شده ✓' : 'عضویت (Subscribe)'}
