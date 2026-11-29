@@ -550,6 +550,18 @@ app.post('/api/register', [
         let displayName = '';
         let uniqueIdentifier = '';
 
+        const persianNameRegex = /^[\u0600-\u06FF\s\u200c]+$/;
+        const hasLatinRegex = /[A-Za-z]/;
+        const normalizeDigits = (val) => String(val || '').trim()
+            .replace(/[۰-۹]/g, d => String(d.charCodeAt(0) - 1776))
+            .replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 1632));
+        const tenDigitRegex = /^\d{10}$/;
+
+        const isValidPersianName = (val) => {
+            const s = String(val || '').trim();
+            return Boolean(s) && !hasLatinRegex.test(s) && persianNameRegex.test(s);
+        };
+
         if (userType === 'real') {
             if (!firstName || !lastName || !nationalId || !phone) {
                 return res.status(400).json({
@@ -557,6 +569,20 @@ app.post('/api/register', [
                     error: 'لطفاً نام، نام خانوادگی، کد ملی و شماره همراه منطبق با کد ملی را کامل وارد کنید.'
                 });
             }
+            if (!isValidPersianName(firstName) || !isValidPersianName(lastName)) {
+                return res.status(400).json({
+                    success: false,
+                    error: 'نام و نام خانوادگی باید فقط به حروف فارسی نوشته شوند و حروف انگلیسی مجاز نیست.'
+                });
+            }
+            nationalId = normalizeDigits(nationalId);
+            if (!tenDigitRegex.test(nationalId)) {
+                return res.status(400).json({
+                    success: false,
+                    error: 'کد ملی باید دقیقاً ۱۰ رقم باشد.'
+                });
+            }
+            phone = normalizeDigits(phone);
             displayName = `${firstName} ${lastName}`.trim();
             uniqueIdentifier = email;
         } else {
@@ -566,6 +592,20 @@ app.post('/api/register', [
                     error: 'لطفاً نام موسسه، شماره ثبت و مشخصات کامل مدیر موسسه (نام، نام خانوادگی، کد ملی و شماره همراه) را وارد کنید.'
                 });
             }
+            if (!isValidPersianName(orgName) || !isValidPersianName(managerFirstName) || !isValidPersianName(managerLastName)) {
+                return res.status(400).json({
+                    success: false,
+                    error: 'نام موسسه، نام مدیر و نام خانوادگی مدیر باید فقط به حروف فارسی نوشته شوند و حروف انگلیسی مجاز نیست.'
+                });
+            }
+            managerNationalId = normalizeDigits(managerNationalId);
+            if (!tenDigitRegex.test(managerNationalId)) {
+                return res.status(400).json({
+                    success: false,
+                    error: 'کد ملی مدیر موسسه باید دقیقاً ۱۰ رقم باشد.'
+                });
+            }
+            managerPhone = normalizeDigits(managerPhone);
             displayName = orgName;
             uniqueIdentifier = email;
         }
