@@ -1225,13 +1225,7 @@ app.use((err, req, res, next) => {
 app.listen(port, () => {
     console.log(`Server running on port ${port}`);
 });
-```[cite: 7, 8]
 
----
-
-### ۲. فایل `index.html` (به‌روزرسانی‌شده)
-
-```html
 <!DOCTYPE html>
 <html lang="fa" dir="rtl">
 <head>
