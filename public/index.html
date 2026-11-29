@@ -240,7 +240,8 @@
 
         .forgot-link-btn { background: none; border: none; color: #065fd4; cursor: pointer; font-family: Tahoma, sans-serif; font-size: 12px; font-weight: bold; padding: 0; text-align: right; width: fit-content; }
         .forgot-link-btn:hover { text-decoration: underline; }
-        .loc-pin-icon { width: 15px; height: 15px; flex-shrink: 0; display: inline-block; vertical-align: middle; }
+        .loc-pin-icon { width: 15px; height: 15px; flex-shrink: 0; display: inline-block; vertical-align: middle; color: #cc0000; }
+        .sidebar .loc-pin-icon { width: 18px; height: 18px; padding: 2px; border: 1.5px solid #cc0000; border-radius: 999px; background-color: #fef2f2; box-sizing: border-box; }
 
         @media (max-width: 900px) {
             header { padding: 10px 12px; gap: 6px; }
@@ -333,7 +334,7 @@
             <div class="sidebar-section-title">اشتراک‌های شما</div>
             <div id="sidebarSubscriptions"></div>
 
-            <div class="sidebar-section-title">استان مورد علاقه شما</div>
+            <div class="sidebar-section-title">منطقه مورد علاقه شما</div>
             <div id="sidebarProvinces"></div>
         </aside>
 
@@ -602,7 +603,7 @@
         let currentAdminTab = 'projects';
 
         function getLocationPinIcon() {
-            return `<svg class="loc-pin-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21.5C12 21.5 5.5 14.3 5.5 9.2C5.5 5.61 8.41 2.7 12 2.7C15.59 2.7 18.5 5.61 18.5 9.2C18.5 14.3 12 21.5 12 21.5Z"/><circle cx="12" cy="9.2" r="2.2"/></svg>`;
+            return `<svg class="loc-pin-icon" viewBox="0 0 24 24" fill="none" stroke="#cc0000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21.5C12 21.5 5.5 14.3 5.5 9.2C5.5 5.61 8.41 2.7 12 2.7C15.59 2.7 18.5 5.61 18.5 9.2C18.5 14.3 12 21.5 12 21.5Z"/><circle cx="12" cy="9.2" r="2.2"/></svg>`;
         }
 
         function isAdminUser(user) {
