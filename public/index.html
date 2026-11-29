@@ -497,16 +497,16 @@
             
             <div id="regRealFields">
                 <div class="form-group">
-                    <label>نام منطبق با کد ملی</label>
+                    <label>نام منطبق با کد ملی (فقط فارسی)</label>
                     <input type="text" id="regRealFirstName" placeholder="نام منطبق با کد ملی...">
                 </div>
                 <div class="form-group">
-                    <label>نام خانوادگی منطبق با کد ملی</label>
+                    <label>نام خانوادگی منطبق با کد ملی (فقط فارسی)</label>
                     <input type="text" id="regRealLastName" placeholder="نام خانوادگی منطبق با کد ملی...">
                 </div>
                 <div class="form-group">
                     <label>کد ملی</label>
-                    <input type="text" id="regRealNationalId" placeholder="کد ملی ۱۰ رقمی...">
+                    <input type="text" id="regRealNationalId" maxlength="10" inputmode="numeric" placeholder="کد ملی ۱۰ رقمی (فقط ۱۰ رقم)...">
                 </div>
                 <div class="form-group">
                     <label>شماره همراه منطبق با دارنده کد ملی</label>
@@ -534,7 +534,7 @@
                     مخصوص موسسات خیریه و سایر موسسات یا مجموعه‌هایی که فعالیت خیریه یا عام‌المنفعه انجام می‌دهند.
                 </div>
                 <div class="form-group">
-                    <label>نام موسسه / مجموعه (کاربر حقوقی)</label>
+                    <label>نام موسسه / مجموعه (کاربر حقوقی — فقط فارسی)</label>
                     <input type="text" id="regLegalName" placeholder="نام موسسه، خیریه یا مجموعه...">
                 </div>
                 <div class="form-group">
@@ -542,16 +542,16 @@
                     <input type="text" id="regLegalRegNo" placeholder="شماره ثبت موسسه...">
                 </div>
                 <div class="form-group">
-                    <label>نام مدیر موسسه (منطبق با کد ملی)</label>
+                    <label>نام مدیر موسسه (فقط فارسی)</label>
                     <input type="text" id="regLegalManagerFirstName" placeholder="نام مدیر موسسه...">
                 </div>
                 <div class="form-group">
-                    <label>نام خانوادگی مدیر موسسه (منطبق با کد ملی)</label>
+                    <label>نام خانوادگی مدیر موسسه (فقط فارسی)</label>
                     <input type="text" id="regLegalManagerLastName" placeholder="نام خانوادگی مدیر موسسه...">
                 </div>
                 <div class="form-group">
                     <label>کد ملی مدیر موسسه</label>
-                    <input type="text" id="regLegalManagerNationalId" placeholder="کد ملی مدیر موسسه...">
+                    <input type="text" id="regLegalManagerNationalId" maxlength="10" inputmode="numeric" placeholder="کد ملی ۱۰ رقمی مدیر موسسه...">
                 </div>
                 <div class="form-group">
                     <label>شماره همراه مدیر موسسه (منطبق با کد ملی مدیر)</label>
@@ -894,14 +894,34 @@
                 password: password
             };
 
+            const persianNameRegex = /^[\u0600-\u06FF\s\u200c]+$/;
+            const hasLatinRegex = /[A-Za-z]/;
+            const normalizeDigits = (val) => String(val || '').trim()
+                .replace(/[۰-۹]/g, d => String(d.charCodeAt(0) - 1776))
+                .replace(/[٠-٩]/g, d => String(d.charCodeAt(0) - 1632));
+            const tenDigitRegex = /^\d{10}$/;
+
+            const isValidPersianName = (val) => {
+                const s = String(val || '').trim();
+                return Boolean(s) && !hasLatinRegex.test(s) && persianNameRegex.test(s);
+            };
+
             if (isReal) {
                 let first_name = document.getElementById('regRealFirstName').value.trim();
                 let last_name = document.getElementById('regRealLastName').value.trim();
-                let national_id = document.getElementById('regRealNationalId').value.trim();
-                let phone = document.getElementById('regRealPhone').value.trim();
+                let national_id = normalizeDigits(document.getElementById('regRealNationalId').value.trim());
+                let phone = normalizeDigits(document.getElementById('regRealPhone').value.trim());
 
                 if (!first_name || !last_name || !national_id || !phone) {
                     alert('لطفاً نام، نام خانوادگی، کد ملی و شماره همراه منطبق با کد ملی را کامل وارد کنید.');
+                    return;
+                }
+                if (!isValidPersianName(first_name) || !isValidPersianName(last_name)) {
+                    alert('نام و نام خانوادگی باید فقط به حروف فارسی نوشته شوند و حروف انگلیسی مجاز نیست.');
+                    return;
+                }
+                if (!tenDigitRegex.test(national_id)) {
+                    alert('کد ملی باید دقیقاً ۱۰ رقم باشد.');
                     return;
                 }
 
@@ -914,11 +934,19 @@
                 let reg_no = document.getElementById('regLegalRegNo').value.trim();
                 let manager_first_name = document.getElementById('regLegalManagerFirstName').value.trim();
                 let manager_last_name = document.getElementById('regLegalManagerLastName').value.trim();
-                let manager_national_id = document.getElementById('regLegalManagerNationalId').value.trim();
-                let manager_phone = document.getElementById('regLegalManagerPhone').value.trim();
+                let manager_national_id = normalizeDigits(document.getElementById('regLegalManagerNationalId').value.trim());
+                let manager_phone = normalizeDigits(document.getElementById('regLegalManagerPhone').value.trim());
 
                 if (!name || !reg_no || !manager_first_name || !manager_last_name || !manager_national_id || !manager_phone) {
                     alert('لطفاً نام موسسه، شماره ثبت و مشخصات کامل مدیر موسسه (نام، نام خانوادگی، کد ملی و شماره همراه) را وارد کنید.');
+                    return;
+                }
+                if (!isValidPersianName(name) || !isValidPersianName(manager_first_name) || !isValidPersianName(manager_last_name)) {
+                    alert('نام موسسه، نام مدیر و نام خانوادگی مدیر باید فقط به حروف فارسی نوشته شوند و حروف انگلیسی مجاز نیست.');
+                    return;
+                }
+                if (!tenDigitRegex.test(manager_national_id)) {
+                    alert('کد ملی مدیر موسسه باید دقیقاً ۱۰ رقم باشد.');
                     return;
                 }
 
