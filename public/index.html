@@ -1098,7 +1098,7 @@
 
             let mobileProvincesRow = document.getElementById('mobileProvincesRow');
             if (mobileProvincesRow) {
-                mobileProvincesRow.innerHTML = '<span class="mobile-bar-label">استان‌ها:</span>';
+                mobileProvincesRow.innerHTML = '<span class="mobile-bar-label" style="color: #2563eb;">مناطق:</span>';
                 provincesList.forEach(prov => {
                     let item = document.createElement('div');
                     item.className = 'mobile-item-chip province-chip' + (activeProvince === prov ? ' active' : '');
