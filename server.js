@@ -3,6 +3,7 @@ const { Pool } = require('pg');
 const multer = require('multer');
 const path = require('path');
 const bcrypt = require('bcrypt');
+const crypto = require('crypto');
 const fs = require('fs');
 const rateLimit = require('express-rate-limit');
 const helmet = require('helmet');
@@ -14,6 +15,51 @@ const app = express();
 const port = process.env.PORT || 3000;
 
 app.set('trust proxy', 1);
+
+const ADMIN_EMAIL = String(process.env.ADMIN_EMAIL || 'contact.hamed.khalili@gmail.com').trim().toLowerCase();
+const ADMIN_SECRET = process.env.ADMIN_SECRET || 'mehrnama-admin-secret-key-2026';
+
+function createAdminToken(user) {
+    const payload = JSON.stringify({
+        id: user.id,
+        email: String(user.email || '').trim().toLowerCase(),
+        exp: Date.now() + 7 * 24 * 60 * 60 * 1000
+    });
+    const encoded = Buffer.from(payload).toString('base64url');
+    const sig = crypto.createHmac('sha256', ADMIN_SECRET).update(encoded).digest('base64url');
+    return `${encoded}.${sig}`;
+}
+
+function verifyAdminToken(token) {
+    if (!token || typeof token !== 'string') return null;
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [encoded, sig] = parts;
+    const expectedSig = crypto.createHmac('sha256', ADMIN_SECRET).update(encoded).digest('base64url');
+    if (sig !== expectedSig) return null;
+    try {
+        const data = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+        if (!data || Date.now() > Number(data.exp)) return null;
+        if (String(data.email || '').trim().toLowerCase() !== ADMIN_EMAIL) return null;
+        return data;
+    } catch (e) {
+        return null;
+    }
+}
+
+function requireAdmin(req, res, next) {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const adminData = verifyAdminToken(token);
+    if (!adminData) {
+        return res.status(403).json({
+            success: false,
+            error: 'دسترسی غیرمجاز؛ این بخش فقط برای ادمین سامانه قابل استفاده است.'
+        });
+    }
+    req.adminUser = adminData;
+    next();
+}
 
 const corsOptions = {
     origin: ['https://mehrnama.info', 'https://einherzwiekristall.de', 'http://localhost:3000'],
@@ -32,7 +78,7 @@ app.use(express.urlencoded({ extended: true }));
 
 const apiLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 100,
+    max: 150,
     standardHeaders: true,
     legacyHeaders: false,
     message: { success: false, error: 'تعداد درخواست‌های شما بیش از حد مجاز است. لطفاً کمی صبر کنید.' }
@@ -563,7 +609,20 @@ app.post('/api/register', [
         );
 
         verificationCodes.delete(email);
-        res.json({ success: true, user: result.rows[0] });
+        const newUser = result.rows[0];
+        const isAdmin = normalizeEmail(newUser.email) === ADMIN_EMAIL;
+
+        res.json({
+            success: true,
+            user: {
+                id: newUser.id,
+                name: newUser.name,
+                type: newUser.user_type,
+                email: newUser.email,
+                is_admin: isAdmin,
+                admin_token: isAdmin ? createAdminToken(newUser) : undefined
+            }
+        });
     } catch (err) {
         next(err);
     }
@@ -594,14 +653,124 @@ app.post('/api/login', [
             return res.status(400).json({ success: false, error: 'رمز عبور اشتباه است.' });
         }
 
+        const isAdmin = normalizeEmail(user.email) === ADMIN_EMAIL;
+
         res.json({
             success: true,
-            user: { id: user.id, name: user.name, type: user.user_type, email: user.email }
+            user: {
+                id: user.id,
+                name: user.name,
+                type: user.user_type,
+                email: user.email,
+                is_admin: isAdmin,
+                admin_token: isAdmin ? createAdminToken(user) : undefined
+            }
         });
     } catch (err) {
         next(err);
     }
 });
+
+// ==================== ADMIN API ROUTES ====================
+
+app.get('/api/admin/overview', requireAdmin, async (req, res, next) => {
+    try {
+        const pool = getPool(req);
+
+        const [usersRes, projectsRes, commentsRes, subsRes] = await Promise.all([
+            pool.query(`
+                SELECT id, name, first_name, last_name, national_id, phone,
+                       manager_first_name, manager_last_name, manager_national_id, manager_phone,
+                       user_type, email, province, city, district, created_at
+                FROM users
+                ORDER BY id DESC
+            `),
+            pool.query(`
+                SELECT id, title, charity_name, charity_id, uploader_type,
+                       province, district, description, file_path, views, likes, created_at
+                FROM projects
+                ORDER BY id DESC
+            `),
+            pool.query(`
+                SELECT c.id, c.video_id, c.user_name, c.text, c.created_at, p.title AS video_title
+                FROM comments c
+                LEFT JOIN projects p ON c.video_id = p.id
+                ORDER BY c.id DESC
+                LIMIT 200
+            `),
+            pool.query(`SELECT COUNT(*)::int AS count FROM subscriptions`)
+        ]);
+
+        const users = usersRes.rows;
+        const projects = projectsRes.rows;
+        const comments = commentsRes.rows;
+
+        const stats = {
+            total_users: users.length,
+            real_users: users.filter(u => u.user_type === 'real').length,
+            legal_users: users.filter(u => u.user_type === 'legal').length,
+            total_projects: projects.length,
+            total_views: projects.reduce((sum, p) => sum + (Number(p.views) || 0), 0),
+            total_likes: projects.reduce((sum, p) => sum + (Number(p.likes) || 0), 0),
+            total_comments: comments.length,
+            total_subscriptions: subsRes.rows[0]?.count || 0
+        };
+
+        res.json({
+            success: true,
+            stats,
+            users,
+            projects,
+            comments
+        });
+    } catch (err) {
+        next(err);
+    }
+});
+
+app.delete('/api/admin/users/:id', requireAdmin, async (req, res, next) => {
+    try {
+        const pool = getPool(req);
+        const targetUserId = Number(req.params.id);
+
+        if (!targetUserId) {
+            return res.status(400).json({ success: false, error: 'شناسه کاربر معتبر نیست.' });
+        }
+
+        const userRes = await pool.query('SELECT id, email FROM users WHERE id = $1', [targetUserId]);
+        if (userRes.rows.length === 0) {
+            return res.status(404).json({ success: false, error: 'کاربر یافت نشد.' });
+        }
+
+        if (normalizeEmail(userRes.rows[0].email) === ADMIN_EMAIL) {
+            return res.status(400).json({ success: false, error: 'حساب ادمین اصلی قابل حذف نیست.' });
+        }
+
+        await pool.query('DELETE FROM subscriptions WHERE user_id = $1 OR charity_id = $1', [targetUserId]);
+        await pool.query('DELETE FROM project_likes WHERE user_id = $1', [targetUserId]);
+        await pool.query('DELETE FROM users WHERE id = $1', [targetUserId]);
+
+        res.json({ success: true, message: 'کاربر با موفقیت حذف شد.' });
+    } catch (err) {
+        next(err);
+    }
+});
+
+app.delete('/api/admin/comments/:id', requireAdmin, async (req, res, next) => {
+    try {
+        const pool = getPool(req);
+        const commentId = Number(req.params.id);
+        if (!commentId) {
+            return res.status(400).json({ success: false, error: 'شناسه نظر معتبر نیست.' });
+        }
+        await pool.query('DELETE FROM comments WHERE id = $1', [commentId]);
+        res.json({ success: true, message: 'نظر با موفقیت حذف شد.' });
+    } catch (err) {
+        next(err);
+    }
+});
+
+// ==================== PROJECTS & PUBLIC ROUTES ====================
 
 app.get('/api/projects', async (req, res, next) => {
     try {
@@ -709,6 +878,9 @@ app.delete('/api/projects/:id', async (req, res, next) => {
         const pool = getPool(req);
         const projectId = Number(req.params.id);
         const requesterId = req.body && req.body.charity_id ? Number(req.body.charity_id) : Number(req.query.charity_id);
+        const authHeader = req.headers.authorization || '';
+        const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+        const isAdmin = Boolean(verifyAdminToken(token));
 
         if (!projectId) {
             return res.status(400).json({ success: false, error: 'شناسه ویدیو معتبر نیست.' });
@@ -720,7 +892,7 @@ app.delete('/api/projects/:id', async (req, res, next) => {
         }
 
         const project = existingResult.rows[0];
-        if (!requesterId || (Number(project.charity_id) !== requesterId && requesterId !== 99)) {
+        if (!isAdmin && (!requesterId || Number(project.charity_id) !== requesterId)) {
             return res.status(403).json({ success: false, error: 'شما اجازه حذف این ویدیو را ندارید.' });
         }
 
