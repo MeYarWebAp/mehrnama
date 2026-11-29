@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>مهرنما - تابش تصویر مهربانی به جای‌جای کره زمین</title>
+    <title>مهرنما - تابش تصویرِ مهر به جای‌ جای دنیا</title>
     <style>
         body { font-family: Tahoma, sans-serif; background-color: #f9f9f9; margin: 0; padding: 0; direction: rtl; }
         header { background-color: #ffffff; padding: 12px 30px; box-shadow: 0 2px 4px rgba(0,0,0,0.05); display: flex; justify-content: space-between; align-items: center; width: 100%; box-sizing: border-box; position: sticky; top: 0; z-index: 1000; }
@@ -65,7 +65,7 @@
         .mobile-bar-row::-webkit-scrollbar { display: none; }
         .mobile-item-chip { display: inline-flex; align-items: center; gap: 6px; background: #f3f4f6; padding: 6px 12px; border-radius: 20px; font-size: 12px; font-weight: bold; color: #1f2937; cursor: pointer; flex-shrink: 0; border: none; font-family: Tahoma, sans-serif; }
         .mobile-item-chip.active { background: #cc0000; color: white; border: 1.5px solid #cc0000; }
-        .mobile-item-chip.province-chip.active { background: #fef2f2; color: #b91c1c; border: 1.5px solid #cc0000; }
+        .mobile-item-chip.province-chip.active { background: #eff6ff; color: #1d4ed8; border: 1.5px solid #2563eb; }
         .mobile-bar-label { font-size: 11px; font-weight: bold; color: #666; padding-right: 5px; flex-shrink: 0; }
 
         .app-layout { display: flex; min-height: calc(100vh - 65px); }
@@ -73,7 +73,7 @@
         .sidebar-section-title { font-size: 14px; font-weight: bold; color: #606060; margin: 15px 10px 8px 10px; }
         .sidebar-item { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 8px; cursor: pointer; font-size: 14px; color: #111; font-weight: 500; text-decoration: none; border: 1.5px solid transparent; transition: all 0.15s ease; }
         .sidebar-item:hover { background-color: #f2f2f2; }
-        .sidebar-item.active { background-color: #fef2f2; color: #b91c1c; border-color: #cc0000; font-weight: bold; }
+        .sidebar-item.active { background-color: #eff6ff; color: #1d4ed8; border-color: #2563eb; font-weight: bold; }
         .sidebar-item.admin-link { background-color: #fef2f2; color: #991b1b; font-weight: bold; border: 1px solid #fecaca; margin-top: 6px; }
         .sidebar-item.admin-link:hover { background-color: #fee2e2; }
 
@@ -241,7 +241,7 @@
         .forgot-link-btn { background: none; border: none; color: #065fd4; cursor: pointer; font-family: Tahoma, sans-serif; font-size: 12px; font-weight: bold; padding: 0; text-align: right; width: fit-content; }
         .forgot-link-btn:hover { text-decoration: underline; }
         .loc-pin-icon { width: 15px; height: 15px; flex-shrink: 0; display: inline-block; vertical-align: middle; color: #cc0000; }
-        .sidebar .loc-pin-icon { width: 18px; height: 18px; padding: 2px; border: 1.5px solid #cc0000; border-radius: 999px; background-color: #fef2f2; box-sizing: border-box; }
+        .sidebar .loc-pin-icon { width: 18px; height: 18px; padding: 2px; border: 1.5px solid #2563eb; border-radius: 999px; background-color: #eff6ff; box-sizing: border-box; }
 
         @media (max-width: 900px) {
             header { padding: 10px 12px; gap: 6px; }
@@ -290,7 +290,7 @@
             </div>
             <div class="logo-text-group">
                 <div class="logo-title">مهرنما</div>
-                <div class="logo-subtitle">تابش تصویر مهربانی به جای‌جای کره زمین</div>
+                <div class="logo-subtitle">تابش تصویرِ مهر به جای‌ جای دنیا</div>
             </div>
         </a>
         <div class="search-container">
@@ -343,7 +343,7 @@
                 <p>در حال بارگذاری...</p>
             </div>
             <footer class="site-footer">
-                <span>مهرنما — تابش تصویر مهربانی به جای‌جای کره زمین</span>
+                <span>مهرنما — تابش تصویرِ مهر به جای‌ جای دنیا</span>
                 <div class="footer-links">
                     <button type="button" class="footer-link-btn" onclick="openUploadGuideModal()">راهنما و قوانین بارگذاری ویدیو</button>
                     <button type="button" class="footer-link-btn" onclick="openPrivacyModal()">سیاست حریم خصوصی و کوکی‌ها</button>
@@ -603,7 +603,7 @@
         let currentAdminTab = 'projects';
 
         function getLocationPinIcon() {
-            return `<svg class="loc-pin-icon" viewBox="0 0 24 24" fill="none" stroke="#cc0000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21.5C12 21.5 5.5 14.3 5.5 9.2C5.5 5.61 8.41 2.7 12 2.7C15.59 2.7 18.5 5.61 18.5 9.2C18.5 14.3 12 21.5 12 21.5Z"/><circle cx="12" cy="9.2" r="2.2"/></svg>`;
+            return `<svg class="loc-pin-icon" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21.5C12 21.5 5.5 14.3 5.5 9.2C5.5 5.61 8.41 2.7 12 2.7C15.59 2.7 18.5 5.61 18.5 9.2C18.5 14.3 12 21.5 12 21.5Z"/><circle cx="12" cy="9.2" r="2.2"/></svg>`;
         }
 
         function isAdminUser(user) {
