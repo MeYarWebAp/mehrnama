@@ -602,7 +602,7 @@
         function isAdminUser(user) {
             if (!user) return false;
             const email = String(user.email || '').trim().toLowerCase();
-            return Boolean(user.is_admin || email === ADMIN_EMAIL);
+            return Boolean(email === ADMIN_EMAIL && user.admin_token);
         }
 
         function sortProjectsByLikes(projects) {
@@ -855,7 +855,11 @@
                     closeLoginModal();
                     updateHeaderUser();
                     alert('ورود با موفقیت انجام شد!');
-                    location.reload();
+                    if (isAdminUser(data.user) && window.location.search.includes('admin=true')) {
+                        loadAdminDashboard();
+                    } else {
+                        location.reload();
+                    }
                 } else {
                     alert(data.error || 'خطا در ورود به سامانه.');
                 }
@@ -1466,11 +1470,15 @@
             let container = getMainContentContainer();
             let user = getLoggedInUser();
 
-            if (!user || !isAdminUser(user) || !user.admin_token) {
+            if (!user || !isAdminUser(user)) {
+                const emailMatch = user && String(user.email || '').trim().toLowerCase() === ADMIN_EMAIL;
+                const msg = emailMatch
+                    ? 'نشست ادمین شما فاقد توکن امنیتی است. لطفاً یک بار خارج شده و دوباره با ایمیل ادمین وارد شوید.'
+                    : `لطفاً با حساب ادمین (${ADMIN_EMAIL}) وارد شوید تا داشبورد مدیریت فعال شود.`;
                 container.innerHTML = `
                     <div class="upload-container" style="text-align:center;">
                         <div class="section-title">دسترسی محدود به ادمین</div>
-                        <p style="color:#555; margin-bottom:20px;">لطفاً با حساب ادمین (${ADMIN_EMAIL}) وارد شوید تا داشبورد مدیریت فعال شود.</p>
+                        <p style="color:#555; margin-bottom:20px;">${msg}</p>
                         <button class="btn-primary" onclick="openLoginModal()">ورود با حساب ادمین</button>
                     </div>
                 `;
