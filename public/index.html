@@ -118,7 +118,7 @@
         .video-desc { font-size: 13px; color: #888; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
         
         .district-map-box { display: flex; justify-content: center; gap: 15px; flex-wrap: wrap; margin-top: 20px; }
-        .district-region-btn { background: #eef2f5; border: 2px solid #cbd5e1; padding: 12px 20px; border-radius: 10px; cursor: pointer; font-weight: bold; font-size: 14px; color: #1e293b; transition: all 0.2s; }
+        .district-region-btn { display: inline-flex; align-items: center; gap: 6px; background: #eef2f5; border: 2px solid #cbd5e1; padding: 12px 20px; border-radius: 10px; cursor: pointer; font-weight: bold; font-size: 14px; color: #1e293b; transition: all 0.2s; font-family: Tahoma, sans-serif; }
         .district-region-btn:hover { background: #cc0000; color: white; border-color: #cc0000; }
         
         .watch-layout { display: grid; grid-template-columns: 1fr 380px; gap: 24px; align-items: start; }
@@ -127,7 +127,7 @@
         .watch-media video, .watch-media img { width: 100%; max-height: 480px; object-fit: contain; }
         .ios-sound-tip { font-size: 12px; color: #555; background: #fefce8; border: 1px solid #fde047; padding: 8px 12px; border-radius: 8px; margin-top: 10px; }
         .watch-title { font-size: 20px; font-weight: bold; margin: 15px 0 10px 0; color: #111; }
-        .watch-sub-info { font-size: 13px; color: #606060; margin-bottom: 15px; display: flex; gap: 12px; flex-wrap: wrap; }
+        .watch-sub-info { font-size: 13px; color: #606060; margin-bottom: 15px; display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
         .watch-desc { font-size: 14px; color: #333; line-height: 1.6; margin-bottom: 20px; padding-bottom: 15px; border-bottom: 1px solid #eee; white-space: pre-line; }
         .watch-channel-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; flex-wrap: wrap; gap: 10px; }
 
@@ -239,6 +239,7 @@
 
         .forgot-link-btn { background: none; border: none; color: #065fd4; cursor: pointer; font-family: Tahoma, sans-serif; font-size: 12px; font-weight: bold; padding: 0; text-align: right; width: fit-content; }
         .forgot-link-btn:hover { text-decoration: underline; }
+        .loc-pin-icon { width: 15px; height: 15px; flex-shrink: 0; display: inline-block; vertical-align: middle; }
 
         @media (max-width: 900px) {
             header { padding: 10px 12px; gap: 6px; }
@@ -599,6 +600,10 @@
         let adminCache = null;
         let currentAdminTab = 'projects';
 
+        function getLocationPinIcon() {
+            return `<svg class="loc-pin-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21.5C12 21.5 5.5 14.3 5.5 9.2C5.5 5.61 8.41 2.7 12 2.7C15.59 2.7 18.5 5.61 18.5 9.2C18.5 14.3 12 21.5 12 21.5Z"/><circle cx="12" cy="9.2" r="2.2"/></svg>`;
+        }
+
         function isAdminUser(user) {
             if (!user) return false;
             const email = String(user.email || '').trim().toLowerCase();
@@ -894,7 +899,7 @@
                 password: password
             };
 
-            const persianNameRegex = /^[\u0600-\u06FF\s\u200c]+$/;
+            const persianNameRegex = /^[؀-ۿ\s‌]+$/;
             const hasLatinRegex = /[A-Za-z]/;
             const normalizeDigits = (val) => String(val || '').trim()
                 .replace(/[۰-۹]/g, d => String(d.charCodeAt(0) - 1776))
@@ -1095,7 +1100,7 @@
                 provincesList.forEach(prov => {
                     let item = document.createElement('div');
                     item.className = 'mobile-item-chip' + (activeProvince === prov ? ' active' : '');
-                    item.innerHTML = `📍 ${prov}`;
+                    item.innerHTML = `${getLocationPinIcon()} <span>${prov}</span>`;
                     item.onclick = () => window.location.href = `/?province=${encodeURIComponent(prov)}`;
                     mobileProvincesRow.appendChild(item);
                 });
@@ -1120,7 +1125,7 @@
                 provincesList.forEach(prov => {
                     let item = document.createElement('div');
                     item.className = 'sidebar-item' + (activeProvince === prov ? ' active' : '');
-                    item.innerHTML = `📍 <span>استان ${prov}</span>`;
+                    item.innerHTML = `${getLocationPinIcon()} <span>استان ${prov}</span>`;
                     item.onclick = () => window.location.href = `/?province=${encodeURIComponent(prov)}`;
                     provContainer.appendChild(item);
                 });
@@ -1689,7 +1694,7 @@
                                                 <button class="btn-mini btn-mini-view" onclick="window.location.href='/?charity_id=${u.id}'">کانال</button>
                                                 ${isSelfAdmin
                                                     ? `<span style="font-size:11px; color:#059669; font-weight:bold;">ادمین اصلی</span>`
-                                                    : `<button class="btn-mini btn-mini-del" onclick="adminDeleteUser(${u.id}, '${(u.name || '').replace(/'/g, "\\'")}')">حذف کاربر</button>`
+                                                    : `<button class="btn-mini btn-mini-del" onclick="adminDeleteUser(${u.id}, '${(u.name || '').replace(/'/g, "\'")}')">حذف کاربر</button>`
                                                 }
                                             </div>
                                         </td>
@@ -1851,7 +1856,7 @@
                         </div>
                         <div class="video-meta">
                             <span>👁️ ${p.views || 0} بازدید</span> • <span>❤️ ${p.likes || 0}</span>
-                            <span>📍 ${p.province}</span>
+                            <span>${getLocationPinIcon()} ${p.province}</span>
                             ${jalaliText ? `<span>🗓️ ${jalaliText}</span>` : ''}
                         </div>
                         <div class="video-desc">${p.description}</div>
@@ -1896,7 +1901,7 @@
             districts.forEach(dist => {
                 let regionBtn = document.createElement('button');
                 regionBtn.className = 'district-region-btn';
-                regionBtn.innerText = `📍 شهرستان/منطقه ${dist}`;
+                regionBtn.innerHTML = `${getLocationPinIcon()} <span>شهرستان/منطقه ${dist}</span>`;
                 regionBtn.onclick = () => window.location.href = `/?province=${encodeURIComponent(provinceName)}&district=${encodeURIComponent(dist)}`;
                 districtMapBox.appendChild(regionBtn);
             });
@@ -1918,7 +1923,7 @@
                         </div>
                         <div class="video-meta">
                             <span>👁️ ${p.views || 0} بازدید</span> • <span>❤️ ${p.likes || 0}</span>
-                            <span>📍 ${p.province}</span>
+                            <span>${getLocationPinIcon()} ${p.province}</span>
                             ${jalaliText ? `<span>🗓️ ${jalaliText}</span>` : ''}
                         </div>
                         <div class="video-desc">${p.description}</div>
@@ -1971,7 +1976,7 @@
                         </div>
                         <div class="video-meta">
                             <span>👁️ ${p.views || 0} بازدید</span> • <span>❤️ ${p.likes || 0}</span>
-                            <span>📍 ${p.province}</span>
+                            <span>${getLocationPinIcon()} ${p.province}</span>
                             ${jalaliText ? `<span>🗓️ ${jalaliText}</span>` : ''}
                         </div>
                         <div class="video-desc">${p.description}</div>
@@ -2141,7 +2146,7 @@
                         <div class="watch-sub-info">
                             <span id="viewCountDisplay">👁️ ${project.views || 0} بازدید</span>
                             <span>•</span>
-                            <span>📍 استان ${project.province} (${project.district})</span>
+                            <span>${getLocationPinIcon()} استان ${project.province} (${project.district})</span>
                             ${jalaliText ? `<span>•</span><span>🗓️ تاریخ بارگذاری: ${jalaliText}</span>` : ''}
                         </div>
                         
